@@ -74,8 +74,8 @@ genie/
 
 ## 배포
 
-- 태그 `v*.*.*` push → GitHub Actions가 `web/`을 정적 export(`output: 'export'`) 빌드 → `out/`을 서버 `/var/www/genie/`로 scp → 백엔드 `deploy.sh` 실행
+- 태그 `v*.*.*` push → arm 서버의 `genie-autodeploy.timer`가 감지해 서버에서 `web/`을 정적 export(`output: 'export'`) 빌드 → `out/`을 `/var/www/genie/`로 복사 → 백엔드 `deploy.sh` 실행 (자세한 내용은 `docs/infra.md`)
 - nginx가 `/`는 정적 파일 서빙, `/api/*`는 `127.0.0.1:8000`(uvicorn) reverse proxy → **same-origin**이라 CORS 불필요
 - 빌드 시 `NEXT_PUBLIC_API_BASE_URL=""`로 박힘 → `lib/api.ts`가 상대 경로 fetch
-- 접근: `http://150.230.252.125/` (도메인 없음, IP 직접). HTTPS/도메인은 추후.
+- 접근: `https://oci.tail887aec.ts.net:8443` (Tailscale 연결된 기기에서만, Tailscale Serve → nginx `127.0.0.1:8300`)
 - nginx config: `infra/nginx/genie.conf` (서버 1회 수동 반영, 절차는 `docs/infra.md`)

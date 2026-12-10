@@ -1,14 +1,17 @@
 [Unit]
 Description=Genie Cryptocurrency Auto Trading
-After=network.target
+After=network-online.target docker.service
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/home/ubuntu/genie
-Environment="PATH=/root/.local/bin:/home/ubuntu/.cargo/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin"
+WorkingDirectory=/home/ubuntu/genie-app
+Environment="PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="ENV_PROFILE=prod"
-ExecStart=/usr/bin/env bash -c 'cd /home/ubuntu/genie && uv run uvicorn app:app --host 0.0.0.0 --port 8000'
+# arm OS 시간대는 UTC — APScheduler가 OS 시간대를 따르므로 KST를 명시
+Environment="TZ=Asia/Seoul"
+ExecStart=/usr/bin/env bash -c 'cd /home/ubuntu/genie-app && uv run uvicorn app:app --host 0.0.0.0 --port 8000'
 Restart=always
 RestartSec=10
 StandardOutput=journal

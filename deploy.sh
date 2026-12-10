@@ -46,7 +46,7 @@ send_slack_notification() {
 echo "🚀 배포 시작..."
 
 # 작업 디렉토리로 이동
-cd /home/ubuntu/genie
+cd /home/ubuntu/genie-app
 
 # 현재 버전과 이전 버전 확인
 echo "💾 버전 정보 확인 중..."
