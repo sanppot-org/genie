@@ -5,6 +5,7 @@
 
 휴장일(EmptyPykrxResponseError)은 skip + log. 다른 에러는 해당 일자만 실패로 처리하고
 다음 일자 계속 진행. 운영 task와 달리 Slack 알림 없음 (수동 실행 가정).
+일자 단위로 커밋하며, 실패한 일자만 롤백된다.
 
 ENV_PROFILE에 따라 적재 대상 DB가 결정됨. 로컬 docker만 채우려면 `ENV_PROFILE=local` 명시.
 """
@@ -17,6 +18,8 @@ import logging
 from src.container import ApplicationContainer
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError
+from src.scheduled_tasks.scope import configure_db_scoped, db_scoped
+from src.service.fundamental_sync_service import FundamentalSyncResult
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +38,13 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     container = ApplicationContainer()
-    service = container.fundamental_sync_service()
+    # 리포지토리는 커밋을 진입점 경계에 맡긴다 — 스케줄러 task처럼 단위마다 @db_scoped 안에서
+    # 서비스를 만들어야 커밋된다 (스코프 밖에서 만든 서비스는 레거시 세션을 잡아 종료 시 롤백).
+    configure_db_scoped(container.database)
+
+    @db_scoped
+    def sync_one(d: date) -> FundamentalSyncResult:
+        return container.fundamental_sync_service().sync(d)
 
     succeeded = skipped = failed = 0
     for d in _date_range(start, end):
@@ -43,7 +52,7 @@ def main() -> None:
             skipped += 1
             continue
         try:
-            result = service.sync(d)
+            result = sync_one(d)
             logger.info(
                 "OK   %s upserted=%d skipped_unmapped=%d",
                 d, result.upserted, result.skipped_unmapped,

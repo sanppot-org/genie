@@ -1,0 +1,90 @@
+"""백필 스크립트가 쓰기를 실제로 커밋하는지 — 스크립트 `main()`을 그대로 실행해 검증.
+
+리포지토리는 커밋을 진입점 경계(`@db_scoped`/HTTP 미들웨어)에 맡긴다. 스크립트가 경계 밖에서
+서비스를 만들면 레거시 세션으로 실행만 되고 종료 시 롤백되는데, 로그는 `OK upserted=N`으로
+찍혀 무음 실패가 된다 (2026-12-11 prod 백필에서 실제 발생).
+"""
+
+from collections.abc import Iterator
+import importlib.util
+from pathlib import Path
+import sys
+from types import ModuleType
+from unittest.mock import MagicMock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app import container
+from src.common.data_adapter import DataSource
+from src.constants import AssetType
+from src.database.database import Database, make_request_session
+from src.database.models import Base, StockDailyCandle, StockFundamental, Ticker
+from src.providers.pykrx_daily_candle_client import PykrxDailyCandleSnapshot
+from src.providers.pykrx_fundamental_client import PykrxFundamentalSnapshot
+
+_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def _load_script(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"backfill_script_{name}", _SCRIPTS_DIR / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def file_db(tmp_path: Path) -> Iterator[Database]:
+    """세션마다 별도 커넥션을 쓰는 파일 SQLite — 미커밋 쓰기가 다른 세션에 보이지 않아야 검증이 성립한다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'backfill.db'}")
+    db = Database.__new__(Database)
+    db.engine = engine
+    db.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db.RequestSession = make_request_session(db.SessionLocal)
+    Base.metadata.create_all(bind=engine)
+    with db.SessionLocal() as s:
+        s.add(Ticker(ticker="005930", name="삼성전자", asset_type=AssetType.KR_STOCK, data_source=DataSource.PYKRX.value))
+        s.commit()
+
+    container.database.override(db)
+    yield db
+    container.database.reset_override()
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("script", "client_provider", "snapshot", "model"),
+    [
+        (
+            "backfill_daily_candles",
+            "pykrx_daily_candle_client",
+            PykrxDailyCandleSnapshot(ticker="005930", open=100, high=110, low=90, close=105, volume=1000, trade_value=105000),
+            StockDailyCandle,
+        ),
+        (
+            "backfill_fundamentals",
+            "pykrx_fundamental_client",
+            PykrxFundamentalSnapshot(ticker="005930", bps=50000, per=10.0, pbr=1.2, eps=6000, div=2.0, dps=1500),
+            StockFundamental,
+        ),
+    ],
+    ids=["daily_candles", "fundamentals"],
+)
+def test_백필_스크립트는_일자별로_커밋한다(
+    file_db: Database, monkeypatch: pytest.MonkeyPatch, script: str, client_provider: str, snapshot: object, model: type,
+) -> None:
+    client = MagicMock()
+    client.fetch_by_date.return_value = [snapshot]
+    getattr(container, client_provider).override(client)
+    module = _load_script(script)
+    monkeypatch.setattr(module, "ApplicationContainer", lambda: container)
+    monkeypatch.setattr(sys, "argv", [script, "--start", "20261120", "--end", "20261123"])  # 금·(주말 skip)·월
+    try:
+        module.main()
+    finally:
+        getattr(container, client_provider).reset_override()
+
+    with file_db.SessionLocal() as verify:
+        assert verify.query(model).count() == 2, "스크립트 쓰기가 커밋되지 않음"
