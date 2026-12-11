@@ -1,13 +1,16 @@
 """PykrxTickerClient 단위 테스트."""
 
+from collections.abc import Callable
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tenacity import wait_none
 
 from src.constants import AssetType
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, PykrxTickerClient, PykrxTickerInfo
+from src.providers.pykrx_daily_candle_client import PykrxDailyCandleClient
+from src.providers.pykrx_fundamental_client import PykrxFundamentalClient
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, KrxAuthError, PykrxTickerClient, PykrxTickerInfo
 
 
 class TestPykrxTickerClient:
@@ -164,3 +167,41 @@ class TestPykrxTickerClient:
         # KOSPI, KOSDAQ 두 시장 호출. 첫 인자가 None인지 확인.
         for call_args in mock_list.call_args_list:
             assert call_args.args[0] is None
+
+
+class TestKrxLogin:
+    """KRX 로그인 실패는 재시도로 회복되지 않으며, 빈 응답(장애·휴장일)으로 위장되면 안 된다."""
+
+    @pytest.mark.parametrize(
+        ("fetch", "data_api"),
+        [
+            (lambda: PykrxTickerClient().fetch_all(), "src.providers.pykrx_ticker_client.stock.get_market_ticker_list"),
+            (lambda: PykrxFundamentalClient().fetch_by_date(date(2026, 12, 10)), "src.providers.pykrx_fundamental_client.stock.get_market_fundamental"),
+            (lambda: PykrxDailyCandleClient().fetch_by_date(date(2026, 12, 10)), "src.providers.pykrx_daily_candle_client.stock.get_market_ohlcv"),
+        ],
+        ids=["ticker", "fundamental", "daily_candle"],
+    )
+    def test_로그인_실패시_데이터_조회_없이_즉시_KrxAuthError(
+        self, krx_login: MagicMock, fetch: Callable[[], object], data_api: str,
+    ) -> None:
+        # pykrx는 비밀번호 만료(CD010) 등 로그인 실패를 예외 없이 세션 None으로만 알린다
+        krx_login.return_value = None
+
+        with patch(data_api) as mocked_api, pytest.raises(KrxAuthError):
+            fetch()
+
+        mocked_api.assert_not_called()
+        krx_login.assert_called_once()  # 재시도 없음
+
+    def test_로그인_응답_파싱_실패는_KRX_장애로_보고_재시도한다(self, krx_login: MagicMock) -> None:
+        """KRX 장애로 로그인 응답이 JSON이 아니면 기존 빈 응답과 같은 재시도 정책을 탄다."""
+        krx_login.side_effect = ValueError("Expecting value: line 1 column 1 (char 0)")
+        original_wait = PykrxTickerClient.fetch_all.retry.wait  # type: ignore[attr-defined]
+        PykrxTickerClient.fetch_all.retry.wait = wait_none()  # type: ignore[attr-defined]
+        try:
+            with pytest.raises(EmptyPykrxResponseError):
+                PykrxTickerClient().fetch_all()
+        finally:
+            PykrxTickerClient.fetch_all.retry.wait = original_wait  # type: ignore[attr-defined]
+
+        assert krx_login.call_count == 3

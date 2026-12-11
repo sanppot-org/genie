@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-11: KRX 계정 비밀번호 만료로 pykrx 전면 실패 → 일봉·펀더멘털이 휴장일로 위장돼 무알림 skip
+
+- **원인**: KRX 로그인이 `CD010`(패스워드 변경 필요)으로 실패. pykrx는 이를 예외 없이 print만 하고 세션을 None으로 둔 채 데이터 요청을 보내고, 비정상 응답은 pykrx `dataframe_empty_handler`가 빈 DataFrame으로 삼킨다 → 클라이언트가 `EmptyPykrxResponseError`로 3회 재시도(10~60s 대기) → 종목 동기화만 "possible KRX outage"로 오해 소지 있는 Slack 알림, **일봉·펀더멘털 태스크는 `EmptyPykrxResponseError`를 휴장일로 보고 info 로그만 남겨 조용히 skip**. prod(arm) 로그로 확인(`패스워드 변경 필요` → `일봉/펀더멘털 동기화 skip ... possible KRX outage`). DB 실측 **2026-11-20부터 3주간 무알림 누락**(일봉 11-20~12-10 15거래일, 펀더멘털 11-20~12-11 16거래일 0건).
+- **해결**: `ensure_krx_login()`(pykrx `get_auth_session()` 선확인)을 KRX 조회 3곳(`PykrxTickerClient.fetch_all`, 펀더멘털·일봉 `fetch_by_date`) 맨 앞에 추가. 세션 None → 신규 `KrxAuthError`(Empty 계열 아님) → 재시도 없이 즉시 실패 → 세 태스크 모두 기존 `except Exception` 분기로 Slack 알림. 로그인 응답 파싱 실패(ValueError)만 `EmptyPykrxResponseError`로 정규화해 기존 장애 재시도 경로 유지. 실 KRX 검증: 정상 로그인 시 3종 조회 OK / 자격 증명 부재 시 3종 모두 0.0s에 `KrxAuthError`.
+- **주의**: ① 같은 `.env`(08-21 이후 무변경)로 수 시간 뒤 로그인이 성공 — KRX 사이트에서 변경 연기 등으로 플래그가 풀린 것으로 보이며, **주기적으로 재발**한다. ② 코드 수정은 누락분을 복구하지 않는다 — 위 구간 prod 백필 필요(쓰기 승인 대상). ③ 틀린 비밀번호로 반복 로그인 테스트 금지(계정 잠금 위험) — 검증은 `KRX_ID=""`로 로그인 시도 자체를 막아서 한다. ④ `fetch_adjusted_by_ticker`는 네이버 소스라 KRX 인증 무관, 미적용.
+
 ## 2026-08-02: 장기 거래정지 후 재개 종목의 분할·감자 감지 누락 → 수정주가가 5배 틀린 값으로 잔존
 
 - **원인**: `find_split_candidate_ticker_ids`가 직전 종가를 **윈도우 내 `LAG`** 로 구하고 스캔 범위를 `scan_from = since - 10일`(= `readjust_recent_splits`의 `lookback_days=10`과 합쳐 총 20일)로 잘랐다. 거래정지가 20일보다 길면 정지 이전 행이 스캔 밖으로 나가 재개 첫 행이 파티션 첫 행이 되고 `prev_close = NULL` → 급변이 후보에서 조용히 탈락. 버퍼 10일은 공휴일 연휴만 가정한 값이나 거래정지는 수 주~수 개월. prod 실측: 미래산업(025560) 21일 정지 후 1:5 감자로 재개했는데 미감지 → DB `adj_close` 60,300 vs 네이버 현재 12,060(**배율 0.200, 정확히 5배 오차**). 동일 패턴 KR모터스·티웨이홀딩스·디젠스·지슨 확인(공백 21~26일), 2026-04-01 이후만 **178종목/181건** 누락. NULL이 아니라 *틀린 값*이라 `price=adjusted` 차트·백테스트에 없던 절벽이 생긴다.

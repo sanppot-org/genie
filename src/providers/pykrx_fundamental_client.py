@@ -15,7 +15,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, _to_yyyymmdd
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, _to_yyyymmdd, ensure_krx_login
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,7 @@ class PykrxFundamentalClient:
     - 일자 1회 호출로 전 종목(KOSPI+KOSDAQ+ETF) 스냅샷 반환
     - 빈 응답: 외부 장애로 간주 → `EmptyPykrxResponseError` 재시도
     - 휴장일(모든 BPS=0): `KrxClosedDayError`, 재시도 안 함
+    - KRX 로그인 실패: `KrxAuthError`, 재시도 안 함 (휴장일 skip과 구분해 알림 대상)
     - NaN은 None으로 치환 (적자 종목 PER 등)
     - ETF/ETN 필터링은 서비스 계층에서 (KR_STOCK ticker 매핑으로 자연 제외)
     """
@@ -60,6 +61,7 @@ class PykrxFundamentalClient:
     )
     def fetch_by_date(self, base_date: date | None = None) -> list[PykrxFundamentalSnapshot]:
         """base_date=None이면 pykrx가 인접 영업일로 폴백."""
+        ensure_krx_login()
         yyyymmdd = _to_yyyymmdd(base_date)
         try:
             df = stock.get_market_fundamental(yyyymmdd, market="ALL")

@@ -15,7 +15,7 @@ from tenacity import (
 )
 
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, _to_yyyymmdd
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, _to_yyyymmdd, ensure_krx_login
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ class PykrxDailyCandleClient:
     - 일자 1회 호출로 전 종목(KOSPI+KOSDAQ+ETF) OHLCV 반환
     - 빈 응답: 외부 장애로 간주 → `EmptyPykrxResponseError` 재시도
     - 휴장일(전체 거래량=0): `KrxClosedDayError`, 재시도 안 함
+    - KRX 로그인 실패: `KrxAuthError`, 재시도 안 함 (휴장일 skip과 구분해 알림 대상)
     - 거래대금 컬럼은 옛 pykrx 버전에 없을 수 있음 → 조건부 추출, NaN/없음은 None
     - ETF/ETN 필터링은 서비스 계층에서 (KR_STOCK ticker 매핑으로 자연 제외)
     """
@@ -64,6 +65,7 @@ class PykrxDailyCandleClient:
     )
     def fetch_by_date(self, base_date: date) -> list[PykrxDailyCandleSnapshot]:
         """base_date의 전 종목 일봉 스냅샷."""
+        ensure_krx_login()
         yyyymmdd = _to_yyyymmdd(base_date)
         try:
             df = stock.get_market_ohlcv(yyyymmdd, market="ALL")

@@ -7,6 +7,7 @@ import logging
 from dotenv import load_dotenv
 import pandas as pd
 from pykrx import stock
+from pykrx.website.comm import get_auth_session
 from tenacity import (
     before_sleep_log,
     retry,
@@ -34,6 +35,31 @@ class EmptyPykrxResponseError(RuntimeError):
     """pykrx 응답이 비어있을 때 발생. base_date=None이면 pykrx가 인접 영업일로 폴백하므로,
     빈 응답은 휴장일이 아닌 외부 장애(KRX 서버/인증/네트워크)로 간주한다.
     """
+
+
+class KrxAuthError(RuntimeError):
+    """KRX 로그인 실패 (비밀번호 만료·자격 증명 오류/미설정).
+
+    pykrx는 로그인 실패를 예외 없이 print로만 알리고, 이후 데이터 요청은 비정상 응답 →
+    빈 결과로 이어져 장애/휴장일(`EmptyPykrxResponseError`)로 위장된다. 재시도로 회복되지
+    않으므로 retry 대상이 아니며, 호출자는 skip하지 말고 알림을 보내야 한다.
+    """
+
+
+def ensure_krx_login() -> None:
+    """KRX 데이터 조회 전 로그인 세션을 확인한다 (만료 시 pykrx가 재로그인).
+
+    로그인 응답 파싱 실패(ValueError)는 KRX 장애로 보고 `EmptyPykrxResponseError`로 정규화한다 —
+    pykrx 데이터 함수가 같은 예외를 삼켜 빈 응답으로 만들던 기존 재시도 경로를 유지하기 위함.
+    """
+    try:
+        session = get_auth_session()
+    except ValueError as e:
+        raise EmptyPykrxResponseError("KRX login response is not JSON — possible KRX outage") from e
+    if session is None:
+        raise KrxAuthError(
+            "KRX 로그인 실패 — krx.co.kr 비밀번호 만료(변경 필요) 또는 KRX_ID/KRX_PW 오류. 상세 사유는 서버 로그의 pykrx 출력 확인"
+        )
 
 
 @dataclass(frozen=True)
@@ -119,7 +145,9 @@ class PykrxTickerClient:
 
         base_date=None이면 pykrx가 인접 영업일로 폴백하므로, 응답이 비어있다면
         장애로 간주하고 텀을 두고 재시도한다. 최종 실패 시 `EmptyPykrxResponseError` 전파.
+        로그인 실패는 재시도 없이 `KrxAuthError` 전파.
         """
+        ensure_krx_login()
         try:
             results = self.fetch_stock_tickers(base_date) + self.fetch_etf_tickers(base_date)
         except IndexError as e:
