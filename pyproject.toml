@@ -40,6 +40,8 @@ dependencies = [
     "uvicorn[standard]>=0.24.0",
     "pykrx>=1.2.8",
     "opendartreader>=0.2.3",
+    "openpyxl>=3.1.5",
+    "pyyaml>=6.0.3",
 ]
 
 [tool.setuptools]
@@ -160,4 +162,9 @@ ignore_missing_imports = true
 # opendartreader 타입 무시
 [[tool.mypy.overrides]]
 module = "opendartreader.*"
+ignore_missing_imports = true
+
+# yaml 타입 스텁 없음
+[[tool.mypy.overrides]]
+module = "yaml.*"
 ignore_missing_imports = true

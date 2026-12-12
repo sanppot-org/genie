@@ -1,0 +1,31 @@
+years: 10
+dart:
+  daily_budget: 15000
+  min_interval_sec: 0.2
+criteria:                       # 각 기준 enabled로 on/off
+  dps_decline_years_max:      {enabled: true, value: 1}
+  earnings_cagr_min:          {enabled: true, value: 0.05}   # 지배주주순이익·EPS 둘 다
+  share_count_change_5y_max:  {enabled: true, value: 0.0}
+  roe_avg_5y_min:             {enabled: true, value: 0.10}
+  payout_ratio_range:         {enabled: true, value: [0.20, 0.60]}   # 최근 연도 기준
+  return_to_fcf_5y_max:       {enabled: true, value: 1.0}            # 금융업 미적용
+  min_market_cap:             {enabled: false, value: null}          # 원
+uncomputable_policy: fail       # CAGR·비율 계산 불가 시 fail | skip
+max_missing_years: 1
+eps_vs_income_gap_flag: 0.03
+split_detection_band: [0.67, 1.5]
+net_debt:
+  include_lease: false
+financial_sector:
+  sector_name_keywords: [은행, 보험, 증권, 금융]   # ⚠️ prod 값으로 확정
+  industry_code_prefixes: ["64", "65", "66"]       # ⚠️ 형식 확정 필요
+  exclude_industry_codes: ["64992"]                 # 지주회사
+financial_criteria: {}          # 금융업 전용 기준 자리
+scoring:
+  weights:                      # 통과 종목끼리 백분위 × 가중치
+    dps_cagr: 0.2
+    eps_cagr: 0.2
+    roe_avg_5y: 0.2
+    shareholder_yield: 0.2
+    share_count_change_5y: 0.1  # 낮을수록 좋음
+    per_vs_5y_avg: 0.1          # 낮을수록 좋음
