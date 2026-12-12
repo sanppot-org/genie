@@ -65,8 +65,22 @@ def test_two_missing_years_is_missing():
     assert count_declines(s2, 2015, 2025, max_missing=1).status is MISSING
 
 
+def test_missing_window_endpoint_is_missing():
+    # 결측 허용은 창 내부만. 기록 2016..2025뿐(Y−N=2015 없음)·DPS_Y 결측·DPS_{Y−N} 결측(배당사항 없음)은 데이터 부족
+    for years in (_span(2016, 2025), _span(2015, 2025, y2025={"dps": None}), _span(2015, 2025, y2015={"dps": None})):
+        assert _run(years)[1]["dps_decline_count"].status is MISSING
+    assert count_declines({2024: 5.0, 2025: None}, 2024, 2025, max_missing=1).status is MISSING
+    assert count_declines({2023: 5.0, 2024: None, 2025: 6.0}, 2023, 2025, max_missing=1).status is MISSING  # 유효 비교 0개
+
+
+def test_roe_missing_when_window_endpoint_missing():
+    # 지분 Y−5·지분 Y·순이익 Y 결측 → 데이터 부족 (내부 Y−4..Y−1 결측만 건너뜀)
+    for override in ({"y2020": {"controlling_equity": None}}, {"y2025": {"controlling_equity": None}}, {"y2025": {"controlling_net_income": None}}):
+        assert _run(_span(2015, 2025, **override))[1]["roe_avg_5y"].status is MISSING
+
+
 def test_roe_uses_average_equity():
-    # NI 10, 지분 90→110→90… 교대 → 매년 평균지분 100 → ROE 0.10 (기말지분만 쓰면 0.099)
+    # NI 10, 지분 90→110→90… 교대 → 매년 평균지분 100 → ROE 0.10 (기말지분만 쓰면 ≈0.103, 기초지분만 쓰면 0.099)
     m = _run(_span(2015, 2025, **{f"y{y}": {"controlling_equity": 90.0 if y % 2 else 110.0} for y in range(2015, 2026)}))[1]
     assert m["roe_avg_5y"].value == pytest.approx(0.10)
 

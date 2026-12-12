@@ -103,15 +103,21 @@ def cagr(start: float | None, end: float | None, periods: int) -> MetricValue:
 
 
 def count_declines(series: Mapping[int, float | None], start: int, end: int, max_missing: int) -> MetricValue:
-    """start+1..end에서 전년보다 |전년| × 0.5% 넘게 작은 해의 수. 결측 연도 양옆은 비교하지 않고, start..end 결측이 max_missing 초과면 데이터 부족."""
-    if sum(1 for t in range(start, end + 1) if series.get(t) is None) > max_missing:
+    """start+1..end에서 전년보다 |전년| × 0.5% 넘게 작은 해의 수. 결측 연도 양옆은 비교하지 않는다.
+    끝점(start·end) 결측, 내부(start, end) 결측 연도 > max_missing, 유효 비교 0개면 데이터 부족(spec §9.2·§9.3)."""
+    if series.get(start) is None or series.get(end) is None:
         return _missing()
-    declines = 0
+    if sum(1 for t in range(start + 1, end) if series.get(t) is None) > max_missing:
+        return _missing()
+    compared = declines = 0
     for t in range(start + 1, end + 1):
         cur, prev = series.get(t), series.get(t - 1)
-        if cur is not None and prev is not None and cur < prev - abs(prev) * _DECLINE_TOLERANCE:  # prev ≥ 0이면 prev × (1 − tol)
+        if cur is None or prev is None:
+            continue
+        compared += 1
+        if cur < prev - abs(prev) * _DECLINE_TOLERANCE:  # prev ≥ 0이면 prev × (1 − tol)
             declines += 1
-    return _ok(declines)
+    return _ok(declines) if compared else _missing()
 
 
 def _fiscal_month_changes(adjusted: Mapping[int, AdjustedYear], first: int, last: int) -> list[int]:
@@ -221,11 +227,13 @@ def compute_metrics(
     m["share_count_change_5y"] = _change(at(base, lambda a: a.issued_shares), at(y, lambda a: a.issued_shares))
     m["float_share_change_5y"] = _change(at(base, float_shares), at(y, float_shares))
 
-    # 5. ROE 5년 평균: Y−4..Y 각 연도 NI_t / ((지분_t + 지분_{t−1}) / 2). 결측은 '연도' 수로 센다(지분 1년 결측 → 2개 해 건너뜀)
-    roe_missing = {t for t in range(base, y + 1) if at(t, equity) is None} | {t for t in range(base + 1, y + 1) if at(t, net_income) is None}
+    # 5. ROE 5년 평균: Y−4..Y 각 연도 NI_t / ((지분_t + 지분_{t−1}) / 2).
+    # 끝점(지분 Y−5·Y, 순이익 Y) 결측은 데이터 부족. 내부 Y−4..Y−1 결측은 '연도' 수로 max_missing까지 건너뜀(지분 1년 결측 → 2개 해)
+    roe_endpoint_missing = at(base, equity) is None or at(y, equity) is None or at(y, net_income) is None
+    roe_interior_missing = sum(1 for t in range(base + 1, y) if at(t, equity) is None or at(t, net_income) is None)
     roe_pairs = [(at(t, net_income), _add(at(t, equity), at(t - 1, equity))) for t in range(base + 1, y + 1)]
     roe_valid = [(ni, eq_sum / 2) for ni, eq_sum in roe_pairs if ni is not None and eq_sum is not None]
-    if not roe_valid or len(roe_missing) > max_missing:
+    if roe_endpoint_missing or roe_interior_missing > max_missing or not roe_valid:
         m["roe_avg_5y"] = _missing()
     elif any(avg_eq <= 0 for _, avg_eq in roe_valid):
         m["roe_avg_5y"] = _uncomputable("자본잠식")
