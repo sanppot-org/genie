@@ -22,6 +22,7 @@ from src.service.shareholder_screener.models import (
 __all__ = ["METRIC_KEYS", "cagr", "compute_metrics", "count_declines", "resolve_latest_year"]
 
 _SHORT_WINDOW = 5  # 5년 지표: 끝점 Y−5·Y, 합계·평균 Y−4..Y
+_DECLINE_TOLERANCE = 0.005  # 분할 보정값(원값 × g)은 수정주가 반올림 노이즈가 섞여 0.5% 미만 하락은 감소로 세지 않는다
 _FLAG_YEAR = re.compile(r"\((\d{4})\)$")
 
 _Getter = Callable[[AdjustedYear], float | None]
@@ -87,8 +88,9 @@ def _quotient(a: MetricValue, b: MetricValue) -> MetricValue:
 
 
 def resolve_latest_year(adjusted: Mapping[int, AdjustedYear], as_of_year: int) -> tuple[int | None, list[str]]:
-    """as_of_year 이하에서 레코드가 있는 마지막 연도. as_of_year와 다르면(없으면 None) 플래그 `최신연도 결측(as_of_year)`."""
-    latest = max((y for y in adjusted if y <= as_of_year), default=None)
+    """as_of_year 이하에서 재무제표가 있는(fs_div not None) 마지막 연도. 배당·주식수만 있는 행은 건너뛴다.
+    as_of_year와 다르면(없으면 None) 플래그 `최신연도 결측(as_of_year)`."""
+    latest = max((y for y, a in adjusted.items() if y <= as_of_year and a.record.fs_div is not None), default=None)
     return latest, [] if latest == as_of_year else [f"최신연도 결측({as_of_year})"]
 
 
@@ -101,13 +103,13 @@ def cagr(start: float | None, end: float | None, periods: int) -> MetricValue:
 
 
 def count_declines(series: Mapping[int, float | None], start: int, end: int, max_missing: int) -> MetricValue:
-    """start+1..end에서 전년보다 작은 해의 수. 결측 연도 양옆은 비교하지 않고, start..end 결측이 max_missing 초과면 데이터 부족."""
+    """start+1..end에서 전년보다 |전년| × 0.5% 넘게 작은 해의 수. 결측 연도 양옆은 비교하지 않고, start..end 결측이 max_missing 초과면 데이터 부족."""
     if sum(1 for t in range(start, end + 1) if series.get(t) is None) > max_missing:
         return _missing()
     declines = 0
     for t in range(start + 1, end + 1):
         cur, prev = series.get(t), series.get(t - 1)
-        if cur is not None and prev is not None and cur < prev:
+        if cur is not None and prev is not None and cur < prev - abs(prev) * _DECLINE_TOLERANCE:  # prev ≥ 0이면 prev × (1 − tol)
             declines += 1
     return _ok(declines)
 

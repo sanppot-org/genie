@@ -54,6 +54,12 @@ def test_decline_count_skips_one_missing_year():
     assert count_declines(s, 2015, 2025, max_missing=1).value == 1
 
 
+def test_decline_ignores_split_adjust_rounding_noise():
+    assert count_declines({2024: 200.0, 2025: 199.99}, 2024, 2025, max_missing=0).value == 0
+    assert count_declines({2024: 200.0, 2025: 190.0}, 2024, 2025, max_missing=0).value == 1
+    assert count_declines({2024: -100.0, 2025: -99.8}, 2024, 2025, max_missing=0).value == 0  # 적자 축소는 감소가 아님
+
+
 def test_two_missing_years_is_missing():
     s2 = {y: float(y) for y in range(2015, 2026)} | {2019: None, 2023: None}
     assert count_declines(s2, 2015, 2025, max_missing=1).status is MISSING
@@ -89,6 +95,13 @@ def test_latest_year_falls_back_with_flag():
     y, m, flags = _run(_span(2014, 2024))
     assert y == 2024 and "최신연도 결측(2025)" in flags
     assert m["dps_cagr"].status is OK  # 2014..2024 창으로 계산, 데이터 부족으로 떨어뜨리지 않음
+
+
+def test_latest_year_skips_row_without_financial_statements():
+    # 2025는 배당만 있는 행(fs_div None, `재무제표 없음`) → Y는 재무제표가 있는 2024
+    no_fs: dict[str, object] = dict.fromkeys(("fs_div", "controlling_net_income", "controlling_equity", "eps", "operating_cf", "capex", "net_debt"))
+    y, _, flags = _run(_span(2014, 2025, y2025=no_fs | {"flags": ("재무제표 없음",)}))
+    assert y == 2024 and "최신연도 결측(2025)" in flags
 
 
 def test_missing_snapshot_only_affects_market_metrics():
