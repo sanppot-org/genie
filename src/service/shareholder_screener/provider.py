@@ -113,7 +113,8 @@ class KrDataProvider:
         fs = self._cfg.financial_sector
         if t.sector_mid_name is not None and t.sector_mid_name in fs.sector_mid_names:
             return True
-        return bool(t.industry_name) and any(k in t.industry_name for k in fs.industry_name_keywords)
+        name = t.industry_name or ""
+        return any(k in name for k in fs.industry_name_keywords)
 
     def _build(self, t: Ticker, recs: list[StockAnnualFinancial], candles: dict[tuple[int, date], ClosePoint]) -> CompanyData:
         records: list[AnnualRecord] = []
