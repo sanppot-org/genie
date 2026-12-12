@@ -11,9 +11,9 @@ from sqlalchemy import select
 
 from src.constants import AssetType
 from src.database.database import Database
-from src.database.models import StockAnnualFinancial, StockDailyCandle, Ticker
+from src.database.models import StockAnnualFinancial, Ticker
 from src.database.stock_annual_financial_repository import StockAnnualFinancialRepository
-from src.database.stock_daily_candle_repository import StockDailyCandleRepository
+from src.database.stock_daily_candle_repository import ClosePoint, StockDailyCandleRepository
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, MarketCapRow, PykrxTickerClient
 from src.service.dart_financial_collector import screening_universe
 from src.service.preferred_stock import common_code_of
@@ -72,8 +72,8 @@ class KrDataProvider:
 
             annual = StockAnnualFinancialRepository(session).find_by_tickers(ids)
             rows = {tid: [r for r in recs if r.fiscal_year <= as_of_year] for tid, recs in annual.items()}
-            price_dates = sorted({_price_date(r) for recs in rows.values() for r in recs})
-            candles = StockDailyCandleRepository(session).find_last_on_or_before(ids, price_dates, _PRICE_LOOKBACK_DAYS)
+            pairs = {(tid, _price_date(r)) for tid, recs in rows.items() for r in recs}
+            candles = StockDailyCandleRepository(session).find_last_on_or_before(pairs, _PRICE_LOOKBACK_DAYS)
 
             return [self._build(t, rows.get(t.id, []), candles) for t in selected]
 
@@ -116,13 +116,14 @@ class KrDataProvider:
         names = (t.sector_large_name, t.sector_mid_name, t.industry_name)
         return any(code.startswith(p) for p in fs.industry_code_prefixes) or any(k in n for n in names if n for k in fs.sector_name_keywords)
 
-    def _build(self, t: Ticker, recs: list[StockAnnualFinancial], candles: dict[tuple[int, date], StockDailyCandle]) -> CompanyData:
+    def _build(self, t: Ticker, recs: list[StockAnnualFinancial], candles: dict[tuple[int, date], ClosePoint]) -> CompanyData:
         records: list[AnnualRecord] = []
         factors: dict[int, float | None] = {}
         for r in recs:
             candle = candles.get((t.id, _price_date(r)))
+            close = candle.close if candle is not None else None
             adj_close = candle.adj_close if candle is not None else None
-            factors[r.fiscal_year] = adj_close / candle.close if candle is not None and adj_close is not None and candle.close > 0 else None
+            factors[r.fiscal_year] = adj_close / close if close is not None and adj_close is not None and close > 0 else None
             records.append(
                 AnnualRecord(
                     fiscal_year=r.fiscal_year, stlm_dt=r.stlm_dt, fs_div=r.fs_div,
@@ -132,7 +133,7 @@ class KrDataProvider:
                     operating_cf=_num(r.operating_cf), capex=_num(r.capex),
                     buyback_amount=_num(r.buyback_amount), treasury_disposal_amount=_num(r.treasury_disposal_amount),
                     net_debt=_num(r.net_debt), reported_payout_ratio=_num(r.reported_payout_ratio),
-                    stock_comp_expense=_num(r.stock_comp_expense), fy_close=candle.close if candle is not None else None,
+                    stock_comp_expense=_num(r.stock_comp_expense), fy_close=close,
                     flags=tuple(r.flags), source_accounts=dict(r.source_accounts),
                 )
             )

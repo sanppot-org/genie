@@ -1,9 +1,10 @@
 """StockDailyCandle Repository."""
 
 from bisect import bisect_right
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
 import logging
+from typing import NamedTuple
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -18,6 +19,14 @@ logger = logging.getLogger(__name__)
 # 0.6배 미만 급락(분할·권리락·감자)·1.7배 초과 급등(병합)은 코퍼레이트 액션 신호.
 _SPLIT_RATIO_LOW = 0.6
 _SPLIT_RATIO_HIGH = 1.7
+
+_TICKER_CHUNK = 500
+
+
+class ClosePoint(NamedTuple):
+    date: date
+    close: float | None
+    adj_close: float | None
 
 
 class StockDailyCandleRepository(BaseRepository[StockDailyCandle, int]):
@@ -72,38 +81,43 @@ class StockDailyCandleRepository(BaseRepository[StockDailyCandle, int]):
             result.setdefault(row.ticker_id, []).append(row)
         return result
 
-    def find_last_on_or_before(
-            self,
-            ticker_ids: list[int],
-            target_dates: list[date],
-            lookback_days: int = 10,
-    ) -> dict[tuple[int, date], StockDailyCandle]:
-        """(ticker_id, target_date)별 target_date 이전(당일 포함) 마지막 거래일 행. 쿼리 1회.
+    def find_last_on_or_before(self, pairs: Iterable[tuple[int, date]], lookback_days: int = 10) -> dict[tuple[int, date], ClosePoint]:
+        """(ticker_id, target_date)별 target_date 이전(당일 포함) 마지막 거래일의 (date, close, adj_close).
 
-        고유 target_date마다 `date BETWEEN d-lookback AND d` 범위를 OR로 묶어 전구간 스캔을 피한다.
+        ORM 엔티티 없이 컬럼만 SELECT. 티커를 `_TICKER_CHUNK`개씩 묶어 청크당 1쿼리, 청크 안에서는 target_date별로
+        `(ticker_id IN (그 날짜가 필요한 티커) AND date BETWEEN d-lookback AND d)`를 OR로 묶어 티커가 자기 창만 스캔한다.
         lookback 안에 행이 없는 쌍은 결과에서 빠진다(호출부에서 결측 처리).
         """
-        dates = sorted(set(target_dates))
-        if not ticker_ids or not dates:
-            return {}
-        window = or_(*(and_(StockDailyCandle.date >= d - timedelta(days=lookback_days), StockDailyCandle.date <= d) for d in dates))
-        rows = (
-            self.session.query(StockDailyCandle)
-            .filter(StockDailyCandle.ticker_id.in_(ticker_ids), window)
-            .order_by(StockDailyCandle.ticker_id.asc(), StockDailyCandle.date.asc())
-            .all()
-        )
-        by_ticker: dict[int, list[StockDailyCandle]] = {}
-        for row in rows:
-            by_ticker.setdefault(row.ticker_id, []).append(row)
+        dates_by_ticker: dict[int, set[date]] = {}
+        for tid, d in pairs:
+            dates_by_ticker.setdefault(tid, set()).add(d)
+        ids = sorted(dates_by_ticker)
 
-        result: dict[tuple[int, date], StockDailyCandle] = {}
-        for tid, candles in by_ticker.items():
-            row_dates = [c.date for c in candles]
-            for d in dates:
-                idx = bisect_right(row_dates, d) - 1
-                if idx >= 0 and row_dates[idx] >= d - timedelta(days=lookback_days):
-                    result[(tid, d)] = candles[idx]
+        result: dict[tuple[int, date], ClosePoint] = {}
+        for start in range(0, len(ids), _TICKER_CHUNK):
+            chunk = ids[start:start + _TICKER_CHUNK]
+            tickers_by_date: dict[date, list[int]] = {}
+            for tid in chunk:
+                for d in dates_by_ticker[tid]:
+                    tickers_by_date.setdefault(d, []).append(tid)
+            window = or_(*(
+                and_(StockDailyCandle.ticker_id.in_(tids), StockDailyCandle.date >= d - timedelta(days=lookback_days), StockDailyCandle.date <= d)
+                for d, tids in tickers_by_date.items()
+            ))
+            rows = self.session.execute(
+                select(StockDailyCandle.ticker_id, StockDailyCandle.date, StockDailyCandle.close, StockDailyCandle.adj_close)
+                .where(window)
+                .order_by(StockDailyCandle.ticker_id.asc(), StockDailyCandle.date.asc())
+            ).all()
+            by_ticker: dict[int, list[ClosePoint]] = {}
+            for tid, row_date, close, adj_close in rows:
+                by_ticker.setdefault(tid, []).append(ClosePoint(row_date, close, adj_close))
+            for tid, points in by_ticker.items():
+                row_dates = [p.date for p in points]
+                for d in dates_by_ticker[tid]:
+                    idx = bisect_right(row_dates, d) - 1
+                    if idx >= 0 and row_dates[idx] >= d - timedelta(days=lookback_days):
+                        result[(tid, d)] = points[idx]
         return result
 
     def find_by_date(self, target_date: date) -> list[StockDailyCandle]:

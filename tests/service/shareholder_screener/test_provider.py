@@ -76,6 +76,20 @@ def test_missing_adj_close_gives_no_factor_and_sector_fallback(db: Database) -> 
     assert c.is_reit and c.sector == "부동산"
 
 
+def test_price_window_follows_each_companys_own_stlm_dt(db: Database) -> None:
+    mar, dec = seed_ticker(db, "000200", "삼월결산"), seed_ticker(db, "000300", "십이월결산")
+    seed_annual(db, mar, 2024, stlm_dt=date(2025, 3, 31))
+    seed_annual(db, dec, 2024, stlm_dt=date(2024, 12, 31))
+    seed_candle(db, mar, date(2025, 3, 31), 200.0, 100.0)
+    seed_candle(db, mar, date(2024, 12, 30), 999.0, 999.0)  # 다른 회사 결산일 창: 쓰이면 안 됨
+    seed_candle(db, dec, date(2024, 12, 30), 50.0, 50.0)
+
+    by = {c.code: c for c in provider(db).load(None, 2025, 10)}
+
+    assert (by["000200"].records[0].fy_close, by["000200"].price_factors) == (200.0, {2024: 0.5})
+    assert (by["000300"].records[0].fy_close, by["000300"].price_factors) == (50.0, {2024: 1.0})
+
+
 def test_financial_detection_excludes_holding_company(db: Database) -> None:
     seed_ticker(db, "000010", "A은행", industry_code="64110", sector_large_name="금융")
     seed_ticker(db, "000020", "B지주", industry_code="64992", sector_large_name="금융")
