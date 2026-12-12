@@ -1,7 +1,7 @@
 """KIS 주식기본조회 wrapper — 종목 업종/섹터 분류 추출.
 
 HantuDomesticAPI(`search_stock_info`)를 wrap해 종목 → 업종 8필드 매핑만 노출한다.
-DartCompanyClient의 best-effort 패턴(네트워크 오류 retry / 그 외는 None 반환)을 그대로 따른다.
+DartCompanyClient의 best-effort 패턴(네트워크 오류·rate limit retry / 그 외는 None 반환)을 따른다.
 """
 
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ from tenacity import (
 )
 
 from src.hantu.domestic_api import HantuDomesticAPI
+from src.providers.kis_income_statement_client import _RATE_LIMIT_CODE, KisRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -48,15 +49,15 @@ class KisCompanyClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=2, min=2, max=10),
-        retry=retry_if_exception_type(requests.RequestException),
+        retry=retry_if_exception_type((requests.RequestException, KisRateLimitError)),
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
     def fetch_industry_info(self, ticker: str) -> KisIndustryInfo | None:
         """종목 업종 정보 조회.
 
-        - 일시 네트워크 오류는 재시도 후 최종 실패 시 예외 전파
-        - KIS API 자체 오류(rt_cd != 0, 잘못된 종목코드 등)는 None 반환
+        - 일시 네트워크 오류 / 초당 거래건수 초과(EGW00201)는 재시도 후 최종 실패 시 예외 전파
+        - 그 외 KIS API 오류(rt_cd != 0, 잘못된 종목코드 등)는 None 반환
         - 응답의 빈 문자열은 None으로 정규화
         """
         try:
@@ -64,6 +65,8 @@ class KisCompanyClient:
         except requests.RequestException:
             raise
         except Exception as e:
+            if _RATE_LIMIT_CODE in str(e):
+                raise KisRateLimitError(str(e)) from e
             logger.warning("KIS search_stock_info 실패 (ticker=%s): %s", ticker, e)
             return None
 

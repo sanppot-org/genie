@@ -154,6 +154,7 @@ class Ticker(Base, TimestampMixin):
     업종/섹터 컬럼 (KR_STOCK만 채워짐, ETF/암호화폐는 NULL):
         industry_code/_name: KSIC (한국표준산업분류)
         sector_(large|mid|small)_code/_name: KIS 지수업종 3단 분류 (증권업계 표준)
+        kis_checked_at: KIS 마지막 조회 시각 — 응답이 비어 sector가 NULL인 종목의 재확인 주기 판단용
     """
 
     __tablename__ = "tickers"
@@ -173,6 +174,7 @@ class Ticker(Base, TimestampMixin):
     sector_mid_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     sector_small_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
     sector_small_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    kis_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, comment="KIS 업종/섹터 마지막 조회 시각(응답이 비어도 기록)")
 
     def __repr__(self) -> str:
         """문자열 표현"""

@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-12: 종목 동기화 KIS 업종 백필이 매일 1,273회 헛호출 → 수동 실행 시 EGW00201(초당 거래건수 초과)
+
+- **원인**: `TickerSyncService.sync_pykrx`가 "둘 다 존재" 분기에서 `sector_large_code IS NULL`이면 매번 KIS `search_stock_info`를 호출. KIS가 섹터를 비워 주는 종목은 영원히 NULL이라 **active KR_STOCK 2,770개 중 1,273개를 매일 재호출**(해당 row `updated_at`이 2026-05-21에 정체 = 실제 변경 0). 루프에 호출 간격이 없고 `KisCompanyClient`는 EGW00201을 `except Exception → None`으로 삼켜 재시도도 없었다. 2026-12-11 19:38~39 수동 `POST /api/tickers/sync/kr-stock`에서 2건(413630·053300) 발생, 16:42 예약 실행은 무오류. 매매 영향 없음.
+- **해결**: ① `tickers.kis_checked_at` 추가(alembic `020_ticker_kis_checked_at`, nullable ADD COLUMN). 응답을 받으면 섹터가 비어도 기록하고 30일간 재호출 안 함, 예외(재시도 소진)면 미기록 → 다음 실행에서 재시도. ② 실행당 KIS 호출 상한 200건(신규 → 미조회 → 오래된 순) + 호출 간격 0.1초(≤10/s). ③ `KisCompanyClient`가 EGW00201을 `KisRateLimitError`로 바꿔 재시도(재무비율 클라이언트와 동일 패턴). 기대: 첫 백필 약 7일 분산 후 일 호출 수 건(신규 상장 + 30일 재확인분).
+- **주의**: ① 마이그레이션은 태그 배포 시 `deploy.sh`가 prod에 적용 — 배포 전 승인 필요. ② 상장 초기에 KIS가 섹터를 늦게 채우는 종목은 최대 30일 늦게 반영된다. ③ 리포트 수치(약 32초에 1,273회 ≈ 40/s 무오류)는 "실전 20/s" 가정과 맞지 않음 — 수동 실행 시 다른 KIS 호출과 겹쳤을 가능성. 실제 한도 확인은 미완. ④ 호출 간격은 서비스 로컬 sleep — 공용 rate limiter 도입 시 그쪽으로 통합.
+
 ## 2026-12-11: KRX 계정 비밀번호 만료로 pykrx 전면 실패 → 일봉·펀더멘털이 휴장일로 위장돼 무알림 skip
 
 - **원인**: KRX 로그인이 `CD010`(패스워드 변경 필요)으로 실패. pykrx는 이를 예외 없이 print만 하고 세션을 None으로 둔 채 데이터 요청을 보내고, 비정상 응답은 pykrx `dataframe_empty_handler`가 빈 DataFrame으로 삼킨다 → 클라이언트가 `EmptyPykrxResponseError`로 3회 재시도(10~60s 대기) → 종목 동기화만 "possible KRX outage"로 오해 소지 있는 Slack 알림, **일봉·펀더멘털 태스크는 `EmptyPykrxResponseError`를 휴장일로 보고 info 로그만 남겨 조용히 skip**. prod(arm) 로그로 확인(`패스워드 변경 필요` → `일봉/펀더멘털 동기화 skip ... possible KRX outage`). DB 실측 **2026-11-20부터 3주간 무알림 누락**(일봉 11-20~12-10 15거래일, 펀더멘털 11-20~12-11 16거래일 0건).

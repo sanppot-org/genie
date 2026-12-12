@@ -1,7 +1,9 @@
 """pykrx 종목 동기화 서비스."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 import logging
+from time import sleep
 
 from src.common.data_adapter import DataSource
 from src.constants import AssetType
@@ -11,6 +13,8 @@ from src.providers.kis_company_client import KisCompanyClient
 from src.providers.pykrx_ticker_client import PykrxTickerClient
 
 logger = logging.getLogger(__name__)
+
+_NEVER_CHECKED = datetime.min.replace(tzinfo=UTC)  # 미조회 row를 백필 우선순위 맨 앞으로
 
 
 @dataclass(frozen=True)
@@ -38,9 +42,13 @@ class TickerSyncService:
     - 재상장 (둘 다 O, DB.active=False) → UPDATE active=True
 
     KIS `search_stock_info`에서 KSIC + 지수업종 3단(대/중/소) 8개 필드를 보강한다
-    (best-effort):
-    - 신규 INSERT 시
-    - 기존 row 중 `sector_large_code`가 NULL인 경우 ("둘 다 존재" 분기에서 백필)
+    (best-effort, KR_STOCK만):
+    - 신규 INSERT 종목
+    - 기존 row 중 `sector_large_code`가 NULL이고 `kis_checked_at`이 없거나 재확인 주기가 지난 종목
+      (KIS가 sector를 비워 주는 종목을 매일 재호출하지 않기 위함)
+
+    한 번 실행에 KIS 호출은 `max_kis_calls`건까지(신규 → 미조회 → 오래된 순), 호출 간격 `throttle_sec`.
+    남은 대상은 다음 실행에서 이어서 처리한다(트랜잭션 장기 점유·EGW00201 방지).
     """
 
     def __init__(
@@ -48,21 +56,34 @@ class TickerSyncService:
         client: PykrxTickerClient,
         repository: TickerRepository,
         kis_client: KisCompanyClient,
+        *,
+        max_kis_calls: int = 200,
+        kis_recheck_interval: timedelta = timedelta(days=30),
+        throttle_sec: float = 0.1,
     ) -> None:
         self._client = client
         self._repo = repository
         self._kis_client = kis_client
+        self._max_kis_calls = max_kis_calls
+        self._kis_recheck_interval = kis_recheck_interval
+        self._throttle_sec = throttle_sec  # KIS 초당 거래건수 제한(EGW00201) 회피용 호출 간격
 
-    def sync_pykrx(self) -> SyncResult:
+    def sync_pykrx(self, now: datetime | None = None) -> SyncResult:
         """pykrx 종목 정보로 DB를 동기화. 모든 변경을 한 트랜잭션에서 commit.
 
         pykrx 응답이 비어있으면 client가 재시도 후 `EmptyPykrxResponseError`를 raise하므로
         여기서는 별도 가드를 두지 않는다 (호출자가 예외를 처리).
+
+        Args:
+            now: KIS 재확인 주기 기준 시각(테스트용). 미지정 시 호출 시점(UTC).
         """
+        now = now or datetime.now(UTC)
         pykrx_map = {info.ticker: info for info in self._client.fetch_all()}
         db_map = {t.ticker: t for t in self._repo.find_by_data_source(DataSource.PYKRX)}
 
         inserted = deactivated = renamed = reactivated = unchanged = 0
+        new_entities: list[Ticker] = []
+        backfill_candidates: list[Ticker] = []
 
         for code in set(pykrx_map) | set(db_map):
             info = pykrx_map.get(code)
@@ -70,8 +91,8 @@ class TickerSyncService:
 
             if info is not None and existing is None:
                 entity = info.to_entity()
-                self._enrich_with_kis(entity)
                 self._repo.session.add(entity)
+                new_entities.append(entity)
                 inserted += 1
                 continue
 
@@ -94,12 +115,12 @@ class TickerSyncService:
                 existing.active = True
                 reactivated += 1
                 changed = True
-            if existing.sector_large_code is None:
-                # 기존 row 백필 — sector NULL인 경우에만 KIS 호출 (구 DART industry_code만 있는 row 포함)
-                self._enrich_with_kis(existing)
+            if self._needs_kis_backfill(existing, now):
+                backfill_candidates.append(existing)
             if not changed:
                 unchanged += 1
 
+        self._enrich_within_budget(new_entities, backfill_candidates, now)
         self._repo.session.flush()
         return SyncResult(
             inserted=inserted,
@@ -109,19 +130,37 @@ class TickerSyncService:
             unchanged=unchanged,
         )
 
-    def _enrich_with_kis(self, entity: Ticker) -> None:
+    def _needs_kis_backfill(self, ticker: Ticker, now: datetime) -> bool:
+        """기존 row의 KIS 백필 대상 여부 — sector NULL(구 DART industry_code만 있는 row 포함)이고 미조회이거나 주기 경과."""
+        if ticker.asset_type != AssetType.KR_STOCK or ticker.sector_large_code is not None:
+            return False
+        return ticker.kis_checked_at is None or _as_utc(ticker.kis_checked_at) <= now - self._kis_recheck_interval
+
+    def _enrich_within_budget(self, new_entities: list[Ticker], backfill_candidates: list[Ticker], now: datetime) -> None:
+        """신규 → 미조회 → 오래 전 조회 순으로 `max_kis_calls`건까지만 KIS 보강. ETF는 호출 대상 아님."""
+        backfill = sorted(backfill_candidates, key=lambda t: _as_utc(t.kis_checked_at) if t.kis_checked_at else _NEVER_CHECKED)
+        targets = [t for t in new_entities if t.asset_type == AssetType.KR_STOCK] + backfill
+        selected = targets[: self._max_kis_calls]
+        for i, entity in enumerate(selected):
+            if i > 0:
+                sleep(self._throttle_sec)
+            self._enrich_with_kis(entity, now)
+        if targets:
+            logger.info("KIS 업종 보강: 대상 %d건 중 %d건 조회 (나머지는 다음 실행)", len(targets), len(selected))
+
+    def _enrich_with_kis(self, entity: Ticker, now: datetime) -> None:
         """ticker에 KIS 업종/섹터 8개 필드를 채운다.
 
-        ETF는 KIS 응답에서 업종/섹터가 비어 와 의미가 없으므로 호출 자체를 skip한다.
-        best-effort — 예외/None 응답은 warning만 남기고 sync 진행을 막지 않는다.
+        best-effort — 예외는 warning만 남기고 sync 진행을 막지 않는다.
+        응답을 받으면(None 포함) `kis_checked_at`을 기록해 재확인 주기 동안 재호출하지 않고,
+        예외(재시도 소진)면 기록하지 않아 다음 실행에서 다시 시도한다.
         """
-        if entity.asset_type != AssetType.KR_STOCK:
-            return
         try:
             info = self._kis_client.fetch_industry_info(entity.ticker)
         except Exception as e:
             logger.warning("KIS 메타데이터 조회 실패 (ticker=%s): %s", entity.ticker, e)
             return
+        entity.kis_checked_at = now
         if info is None:
             return
         entity.industry_code = info.industry_code
@@ -132,3 +171,8 @@ class TickerSyncService:
         entity.sector_mid_name = info.sector_mid_name
         entity.sector_small_code = info.sector_small_code
         entity.sector_small_name = info.sector_small_name
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """naive datetime(SQLite 등 tz 미보존 드라이버)을 UTC로 간주해 aware로 맞춘다."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)

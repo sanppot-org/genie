@@ -103,3 +103,23 @@ def test_fetch_industry_info_retries_on_request_exception_and_raises() -> None:
         assert api.search_stock_info.call_count == 3
     finally:
         KisCompanyClient.fetch_industry_info.retry.wait = original_wait  # type: ignore[attr-defined]
+
+
+def test_fetch_industry_info_retries_on_rate_limit() -> None:
+    """초당 거래건수 초과(EGW00201)는 None으로 삼키지 않고 재시도해 결과를 반환."""
+    api = MagicMock(spec=HantuDomesticAPI)
+    api.search_stock_info.side_effect = [
+        Exception('Error: {"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}'),
+        _make_response(idx_bztp_lcls_cd="001"),
+    ]
+    client = KisCompanyClient(api)
+
+    original_wait = KisCompanyClient.fetch_industry_info.retry.wait  # type: ignore[attr-defined]
+    KisCompanyClient.fetch_industry_info.retry.wait = wait_none()  # type: ignore[attr-defined]
+    try:
+        info = client.fetch_industry_info("005930")
+    finally:
+        KisCompanyClient.fetch_industry_info.retry.wait = original_wait  # type: ignore[attr-defined]
+
+    assert info is not None and info.sector_large_code == "001"
+    assert api.search_stock_info.call_count == 2
