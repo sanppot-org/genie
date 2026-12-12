@@ -104,6 +104,31 @@ def test_treasury_dash_is_zero_but_issued_dash_is_none():
     assert y.issued_shares is None and "값 없음: issued_shares" in y.flags
 
 
+def test_sample_fix_variants():
+    fin = _rows("fnltt_cfs")
+    # 2018 이전 ifrs_ 접두 ID도 ID 단계로 매칭, 출처는 원본 account_id
+    old_id = "ifrs_PurchaseOfTreasuryShares"
+    y = _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, account_id=old_id, account_nm="기타"))
+    assert y.buyback_amount == 1_811_775_000_000 and y.source_accounts["buyback_amount"] == old_id
+    # EPS 라벨 '기본및희석주당이익(손실)'
+    eps_row = {"sj_div": "IS", "ord": "99", "account_id": "-표준계정코드 미사용-", "account_nm": "기본및희석주당이익(손실)", "thstrm_amount": "123", "currency": "KRW"}
+    y = _cfs([r for r in fin if "BasicEarnings" not in r["account_id"] and r["account_nm"] != "기본주당이익"] + [eps_row])
+    assert y.eps == 123
+    # DPS stock_knd: '보통주식' 우선, 없으면 '-'/빈 값 행
+    alot = _rows("alot")
+    def common_dps(r):
+        return r["se"] == "주당 현금배당금(원)" and r["stock_knd"] == "보통주"
+
+    assert _cfs(alot=_edit(alot, common_dps, stock_knd="보통주식")).dps == _cfs().dps
+    assert _cfs(alot=_edit(alot, common_dps, stock_knd="-")).dps == _cfs().dps
+    # 주식총수 전 칸 '-' → 자기주식수 결측 + 플래그
+    y = _cfs(stock=_edit(_rows("stock"), lambda r: r["se"] == "합계", tesstk_co="-", istc_totqy="-"))
+    assert y.treasury_shares is None and "값 없음: treasury_shares" in y.flags
+    # CF 자사주 매입·처분 행의 '-' = 0, 출처 기록, 플래그 없음
+    y = _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, thstrm_amount="-"))
+    assert y.buyback_amount == 0 and y.source_accounts["buyback_amount"] == BUYBACK_ID and "값 없음: buyback_amount" not in y.flags
+
+
 def test_fallbacks_and_missing_accounts():
     fin = _rows("fnltt_cfs")
     # 배당총액 라벨 미매칭 → 현금흐름표 배당금의지급(abs) + 플래그

@@ -65,7 +65,7 @@ _NET_INCOME = _Account(
 _EQUITY = _Account(_BS, ("ifrs-full_EquityAttributableToOwnersOfParent",), (r"지배기업.*소유주지분",))
 _OFS_NET_INCOME = _Account(_IS, ("ifrs-full_ProfitLoss",), (r"^당기순이익(\(손실\))?$",))
 _OFS_EQUITY = _Account(_BS, ("ifrs-full_Equity",), (r"^자본총계$",))
-_EPS = _Account(_IS, ("ifrs-full_BasicEarningsLossPerShare",), (r"기본주당(순)?이익",))
+_EPS = _Account(_IS, ("ifrs-full_BasicEarningsLossPerShare",), (r"기본(및희석)?주당(순)?이익",))
 _OPERATING_CF = _Account(_CF, ("ifrs-full_CashFlowsFromUsedInOperatingActivities",), (r"영업활동.*현금흐름",))
 _CAPEX = _Account(_CF, ("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",), (r"유형자산의취득",))
 _BUYBACK = _Account(_CF, ("ifrs-full_PurchaseOfTreasuryShares",), (r"자기주식의?취득",))
@@ -216,6 +216,11 @@ def _by_statement(rows: list[_Row]) -> _Statements:
     return grouped
 
 
+def _canonical_id(account_id: str) -> str:
+    """2018년 이전 보고서의 `ifrs_` 접두를 `ifrs-full_`로 간주(ID 단계 매칭용)."""
+    return "ifrs-full_" + account_id[len("ifrs_"):] if account_id.startswith("ifrs_") else account_id
+
+
 def _find_tier(statements: _Statements, account: _Account, by_id: bool, used: set[int]) -> _Match | None:
     """한 단계(ID 또는 이름)에서 재무제표 우선순위 → ord 순 첫 매칭 행."""
     for sj_div in account.statements:
@@ -223,10 +228,11 @@ def _find_tier(statements: _Statements, account: _Account, by_id: bool, used: se
             if id(row) in used:
                 continue
             account_id = str(row.get("account_id") or "")
+            canonical = _canonical_id(account_id)
             if by_id:
-                if account_id in account.ids:
+                if canonical in account.ids:
                     return row, account_id
-            elif account_id not in account.exclude_ids:
+            elif canonical not in account.exclude_ids:
                 name = _compact(row.get("account_nm"))
                 if any(re.search(pattern, name) for pattern in account.names):
                     return row, name
@@ -291,7 +297,12 @@ def _apply_financials(d: _Draft, statements: _Statements, fs_div: str | None) ->
         if match is None:
             d.values[name] = 0  # 현금흐름표에 행 자체가 없으면 거래 없음(플래그 없음)
         else:
-            d.put(name, _amount(match[0], absolute=True), match[1])
+            row = match[0]
+            if _compact(row.get("thstrm_amount")) == _DASH:  # 자사주 행의 '-' = 거래 없음(0, 플래그 없음)
+                d.values[name] = 0
+                d.sources[name] = match[1]
+            else:
+                d.put(name, _amount(row, absolute=True), match[1])
 
     borrowing_matches = _match_group(statements, _BORROWINGS)
     borrowings: int | None = 0  # 차입금 계정이 하나도 없으면 무차입
@@ -325,7 +336,10 @@ def _apply_dividends(d: _Draft, rows: list[_Row] | None, statements: _Statements
         d.flag("배당사항 없음")
         return
 
-    dps = _first(rows, lambda se, row: se == "주당현금배당금(원)" and _compact(row.get("stock_knd")) == "보통주")
+    dps_rows = [row for row in rows if _compact(row.get("se")) == "주당현금배당금(원)"]
+    dps = next((row for row in dps_rows if _compact(row.get("stock_knd")) in ("보통주", "보통주식")), None) or next(
+        (row for row in dps_rows if _compact(row.get("stock_knd")) in (_DASH, "")), None
+    )
     if dps is None:
         d.unmatched("dps")
     else:
@@ -361,7 +375,9 @@ def _apply_shares(d: _Draft, rows: list[_Row] | None) -> None:
     se = _compact(row.get("se"))
     d.put("issued_shares", parse_amount(row.get("istc_totqy")), se)  # 발행주식총수는 0일 수 없으므로 '-'는 결측
     treasury = row.get("tesstk_co")
-    d.put("treasury_shares", 0 if _compact(treasury) == _DASH else parse_amount(treasury), se)  # 000 보고서의 '-' = 자기주식 없음
+    # 000 보고서의 '-' = 자기주식 없음. 단 발행주식총수도 비어 있으면(모든 칸 '-') 결측
+    no_treasury = _compact(treasury) == _DASH and parse_amount(row.get("istc_totqy")) is not None
+    d.put("treasury_shares", 0 if no_treasury else parse_amount(treasury), se)
 
 
 def _settlement_date(d: _Draft, *row_groups: list[_Row] | None) -> date | None:
