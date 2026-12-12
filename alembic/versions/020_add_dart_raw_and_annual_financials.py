@@ -5,7 +5,9 @@ Revises: 019_infinite_buying
 Create Date: 2026-12-12
 
 주주환원 스크리너: DART 원본 응답 캐시(dart_raw_reports) + 정규화 연간 재무(stock_annual_financials).
-신규 테이블 생성이라 기존 테이블 잠금 없음.
+신규 테이블 생성이지만 stock_annual_financials.ticker_id → tickers.id FK를 만들면서 기존 `tickers`에 잠금을 잡는다.
+그래서 PostgreSQL에선 `SET LOCAL lock_timeout = '10s'`로 시작한다 — idle-in-transaction 세션 뒤에서 무한 대기하지 않고
+빨리 실패해 deploy.sh가 롤백하게 한다.
 """
 
 from collections.abc import Sequence
@@ -21,8 +23,13 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+_LOCK_TIMEOUT = "10s"
+
+
 def upgrade() -> None:
     """Create dart_raw_reports / stock_annual_financials tables."""
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'")
     op.create_table(
         "dart_raw_reports",
         sa.Column("corp_code", sa.String(length=8), nullable=False),

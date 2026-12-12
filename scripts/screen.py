@@ -5,6 +5,7 @@
 
 DART 수집(`scripts/collect_dart_financials.py`)으로 적재된 stock_annual_financials를 읽어 판정한다.
 시가총액은 pykrx(KRX 로그인 필요)로 조회하며, 실패하면 '시세 없음' 플래그로 계속 진행한다.
+전 종목 시세가 비면 시장 지표가 모두 결측이므로 stderr로 경고한다(조용히 비우지 않음, spec §16).
 `--tickers`를 주면 해당 종목의 연도별 원자료를 콘솔에도 출력한다 (사업보고서 대조용).
 """
 
@@ -22,6 +23,7 @@ from src.service.shareholder_screener.report import format_raw_table, raw_table,
 from src.service.shareholder_screener.service import ShareholderScreenerService
 
 US_NOT_IMPLEMENTED = "미국 시장은 아직 구현되지 않았습니다 (DataProvider 자리만 존재)"
+SNAPSHOT_MISSING_WARNING = "경고: 시세 데이터를 가져오지 못했습니다 — PER·PBR·주주환원수익률 등 시장 지표가 결측입니다"
 
 
 def _positive_int(text: str) -> int:
@@ -62,6 +64,8 @@ def main() -> None:
     for line in summary_lines(result):
         print(line)
     print(args.output)
+    if result.rows and all(r.market_cap is None for r in result.rows):
+        print(SNAPSHOT_MISSING_WARNING, file=sys.stderr)
     if universe:
         missing = sorted(set(universe) - {r.company.code for r in result.rows})
         if missing:

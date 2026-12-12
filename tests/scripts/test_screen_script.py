@@ -18,6 +18,7 @@ from src.providers.pykrx_ticker_client import MarketCapRow
 from .test_backfill_scripts import file_db  # noqa: F401
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "screen.py"
+_SNAPSHOT_WARNING = "경고: 시세 데이터를 가져오지 못했습니다 — PER·PBR·주주환원수익률 등 시장 지표가 결측입니다"
 
 
 def _load_screen() -> ModuleType:
@@ -65,7 +66,27 @@ def test_screen_script_writes_output_and_prints_raw_table(
     book = pd.read_excel(out, sheet_name=None, dtype={"종목코드": str})
     assert list(book["통과"]["종목코드"]) == ["005930"] and set(book["연도별 원자료"]["종목코드"]) == {"005930"}
     assert (out.parent / "charts" / "005930.png").exists()
-    assert "경고: 결과에 없는 종목: 999999" in stderr and "005930" not in stderr
+    assert "경고: 결과에 없는 종목: 999999" in stderr and "005930" not in stderr and _SNAPSHOT_WARNING not in stderr
+
+
+def test_screen_script_warns_on_stderr_when_every_market_snapshot_is_missing(
+    file_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],  # noqa: F811
+) -> None:
+    _seed_samsung(file_db)
+    pykrx = MagicMock()
+    pykrx.fetch_market_cap.side_effect = RuntimeError("KRX down")
+    container.pykrx_ticker_client.override(pykrx)
+    module = _load_screen()
+    monkeypatch.setattr(module, "ApplicationContainer", lambda: container)
+    monkeypatch.setattr(sys, "argv", ["screen", "--as-of-year", "2025", "--output", str(tmp_path / "r.xlsx")])
+    try:
+        module.main()
+    finally:
+        container.pykrx_ticker_client.reset_override()
+
+    captured = capsys.readouterr()
+    assert _SNAPSHOT_WARNING in captured.err and _SNAPSHOT_WARNING not in captured.out
+    assert "전체 종목: 1" in captured.out  # 요약 형식은 그대로
 
 
 def test_screen_script_us_market_exits_before_touching_db(monkeypatch: pytest.MonkeyPatch) -> None:
