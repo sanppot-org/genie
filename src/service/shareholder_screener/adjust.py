@@ -4,6 +4,16 @@ from src.service.shareholder_screener.models import AdjustedYear, CompanyData
 
 _NOISE = 0.01
 _UNCERTAIN = 0.1
+_SNAP_TOLERANCE = 0.01
+
+
+def _snap_ratio(r: float) -> float:
+    """수정주가 노이즈로 어긋난 분할·병합 비율을 1/n 또는 n으로 맞춘다(허용오차 1%)."""
+    if r < 1:
+        n = round(1 / r)
+        return 1 / n if n >= 2 and abs(r * n - 1) <= _SNAP_TOLERANCE else r
+    n = round(r)
+    return float(n) if n >= 2 and abs(r / n - 1) <= _SNAP_TOLERANCE else r
 
 
 def adjust(company: CompanyData, band: tuple[float, float], share_tolerance: float = 0.10) -> tuple[dict[int, AdjustedYear], list[str]]:
@@ -41,7 +51,7 @@ def adjust(company: CompanyData, band: tuple[float, float], share_tolerance: flo
             elif s is not None and (r < 1 - _UNCERTAIN or r > 1 + _UNCERTAIN):
                 flags.append(f"보정 판정 불확실({y})")
 
-        g = g_next * (r if apply else 1.0)
+        g = g_next * (_snap_ratio(r) if apply else 1.0)
         gs[y] = g
         g_next, f_next, shares_next = g, f, shares_i
 

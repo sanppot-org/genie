@@ -17,9 +17,8 @@ split_detection_band: [0.67, 1.5]
 net_debt:
   include_lease: false
 financial_sector:
-  sector_name_keywords: [은행, 보험, 증권, 금융]   # ⚠️ prod 값으로 확정
-  industry_code_prefixes: ["64", "65", "66"]       # ⚠️ 형식 확정 필요
-  exclude_industry_codes: ["64992"]                 # 지주회사
+  sector_mid_names: [금융업, 금융]             # KIS 지수 업종 중분류(KOSPI 금융업, KOSDAQ 금융)
+  industry_name_keywords: [은행, 보험, 증권, 금융지원]   # "기타 금융업"(지주사 공용)·"투자기관"은 제외
 financial_criteria: {}          # 금융업 전용 기준 자리
 scoring:
   weights:                      # 통과 종목끼리 백분위 × 가중치

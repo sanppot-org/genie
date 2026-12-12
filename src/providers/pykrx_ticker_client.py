@@ -187,6 +187,8 @@ class PykrxTickerClient:
             raise EmptyPykrxResponseError("pykrx market cap response is empty") from e
         if df is None or df.empty:
             raise EmptyPykrxResponseError(f"pykrx returned empty market cap for {base_date}")
+        if float(df["시가총액"].sum()) == 0:  # 주말·휴장일은 비어 있지 않고 전부 0인 프레임을 돌려준다
+            raise EmptyPykrxResponseError(f"pykrx returned all-zero market cap for {base_date} (holiday)")
         return [
             MarketCapRow(str(ticker), float(row["종가"]), float(row["시가총액"]), int(row["상장주식수"]))
             for ticker, row in df.iterrows()

@@ -14,7 +14,7 @@ def test_default_config_loads_spec_values():
     assert c.criteria["dps_decline_years_max"].value == 1 and c.criteria["earnings_cagr_min"].value == 0.05
     assert c.criteria["payout_ratio_range"].value == [0.20, 0.60] and c.criteria["min_market_cap"].enabled is False
     assert c.split_detection_band == (0.67, 1.5) and c.uncomputable_policy == "fail"
-    assert c.scoring.weights["per_vs_5y_avg"] == 0.1 and c.financial_sector.exclude_industry_codes == ["64992"]
+    assert c.scoring.weights["per_vs_5y_avg"] == 0.1 and c.financial_sector.sector_mid_names == ["금융업", "금융"]
 
 
 def test_unknown_criterion_key_rejected(tmp_path):

@@ -26,6 +26,12 @@ def test_samsung_style_50_to_1_split():
     assert adj[2018].g == 1.0 and flags == []
 
 
+def test_split_ratio_snapped_to_one_over_n():
+    # 리노공업 5:1 — 수정주가 노이즈로 r=0.20023
+    adj, flags = adjust(_co([_rec(2020, 1.0e7), _rec(2021, 5.0e7)], {2020: 0.20023, 2021: 1.0}), BAND)
+    assert adj[2020].g == 0.2 and adj[2020].issued_shares == pytest.approx(5.0e7) and flags == []
+
+
 def test_small_bonus_issue_matched_by_share_count():
     adj, flags = adjust(_co([_rec(2020, 1.0e7), _rec(2021, 1.3e7)], {2020: 0.77, 2021: 1.0}), BAND)
     assert adj[2020].g == pytest.approx(0.77) and flags == []

@@ -96,6 +96,7 @@ class KrDataProvider:
 
     @staticmethod
     def _snapshots(codes: list[str], rows: list[MarketCapRow], day: date) -> dict[str, MarketSnapshot]:
+        rows = [r for r in rows if r.close > 0 and r.market_cap > 0]
         by_code = {r.ticker: r for r in rows}
         preferred_cap: dict[str, float] = {}
         for r in rows:
@@ -110,11 +111,9 @@ class KrDataProvider:
 
     def _is_financial(self, t: Ticker) -> bool:
         fs = self._cfg.financial_sector
-        code = t.industry_code or ""
-        if any(code.startswith(p) for p in fs.exclude_industry_codes):
-            return False
-        names = (t.sector_large_name, t.sector_mid_name, t.industry_name)
-        return any(code.startswith(p) for p in fs.industry_code_prefixes) or any(k in n for n in names if n for k in fs.sector_name_keywords)
+        if t.sector_mid_name is not None and t.sector_mid_name in fs.sector_mid_names:
+            return True
+        return bool(t.industry_name) and any(k in t.industry_name for k in fs.industry_name_keywords)
 
     def _build(self, t: Ticker, recs: list[StockAnnualFinancial], candles: dict[tuple[int, date], ClosePoint]) -> CompanyData:
         records: list[AnnualRecord] = []

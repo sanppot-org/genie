@@ -30,9 +30,8 @@ class NetDebtConfig(_Strict):
 
 
 class FinancialSectorConfig(_Strict):
-    sector_name_keywords: list[str]
-    industry_code_prefixes: list[str]
-    exclude_industry_codes: list[str]
+    sector_mid_names: list[str]
+    industry_name_keywords: list[str]
 
 
 class ScoringConfig(_Strict):

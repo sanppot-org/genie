@@ -90,12 +90,16 @@ def test_price_window_follows_each_companys_own_stlm_dt(db: Database) -> None:
     assert (by["000300"].records[0].fy_close, by["000300"].price_factors) == (50.0, {2024: 1.0})
 
 
-def test_financial_detection_excludes_holding_company(db: Database) -> None:
-    seed_ticker(db, "000010", "A은행", industry_code="64110", sector_large_name="금융")
-    seed_ticker(db, "000020", "B지주", industry_code="64992", sector_large_name="금융")
-    seed_ticker(db, "000030", "C제조", industry_code="26110", industry_name="반도체")
+def test_financial_detection_uses_kis_sector_and_industry_names(db: Database) -> None:
+    seed_ticker(db, "000010", "A금융지주", industry_name="기타 금융업", sector_mid_name="금융업")
+    seed_ticker(db, "000020", "B지주", industry_name="기타 금융업", sector_mid_name="서비스업")
+    seed_ticker(db, "000030", "C보험", industry_name="보험업")
+    seed_ticker(db, "000040", "D캐피탈", industry_name="금융지원 서비스업", sector_mid_name="금융")
+    seed_ticker(db, "000050", "E제조", industry_name="반도체", sector_mid_name="전기전자")
 
-    assert {c.code: c.is_financial for c in provider(db).load(None, 2025, 10)} == {"000010": True, "000020": False, "000030": False}
+    assert {c.code: c.is_financial for c in provider(db).load(None, 2025, 10)} == {
+        "000010": True, "000020": False, "000030": True, "000040": True, "000050": False,
+    }
 
 
 def test_snapshot_sums_preferred_market_cap() -> None:
@@ -107,6 +111,15 @@ def test_snapshot_sums_preferred_market_cap() -> None:
     assert set(snap) == {"005930"}
     assert snap["005930"].market_cap == 309_831_714_345_000 + 40_000_000_000_000
     assert snap["005930"].close == 70_000.0 and snap["005930"].as_of == TODAY
+
+
+def test_snapshot_skips_zero_rows() -> None:
+    pykrx = MagicMock()
+    pykrx.fetch_market_cap.return_value = [MarketCapRow("005930", 0.0, 0.0, 1), MarketCapRow("000660", 100.0, 5.0e12, 1), MarketCapRow("000665", 90.0, 0.0, 1)]
+
+    snap = provider(None, pykrx).market_snapshot(["005930", "000660"])
+
+    assert set(snap) == {"000660"} and snap["000660"].market_cap == 5.0e12
 
 
 def test_snapshot_steps_back_over_empty_days() -> None:
