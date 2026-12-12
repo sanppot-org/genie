@@ -103,7 +103,7 @@ class TestGetBalance:
             },
         }
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         result = api.get_balance(exchange_code=OverseasExchangeCode.NASD, trading_currency_code=TradingCurrencyCode.USD)
@@ -217,7 +217,7 @@ class TestGetBalance:
             },
         }
 
-        mock_get = mocker.patch("requests.get")
+        mock_get = mocker.patch("requests.Session.get")
         mock_get.side_effect = [first_response, second_response]
 
         # When
@@ -253,7 +253,7 @@ class TestGetBalance:
         mock_response.status_code = 400
         mock_response.text = "Bad Request"
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When & Then
         with pytest.raises(Exception, match="Error: Bad Request"):

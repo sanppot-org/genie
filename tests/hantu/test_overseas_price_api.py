@@ -48,7 +48,7 @@ class TestGetCurrentPrice:
 
     def test_get_current_price_returns_valid_response(self, api, mock_response):
         """현재가 조회가 유효한 응답을 반환하는지 테스트"""
-        with patch("requests.get") as mock_get:
+        with patch("requests.Session.get") as mock_get:
             mock_get.return_value.status_code = 200
             mock_get.return_value.json.return_value = mock_response
 
@@ -102,7 +102,7 @@ class TestGetDailyCandles:
 
     def test_get_daily_candles_returns_valid_response(self, api, mock_response):
         """일봉 조회가 유효한 응답을 반환하는지 테스트"""
-        with patch("requests.get") as mock_get:
+        with patch("requests.Session.get") as mock_get:
             mock_get.return_value.status_code = 200
             mock_get.return_value.json.return_value = mock_response
             mock_get.return_value.headers = {"tr_cont": ""}
@@ -116,7 +116,7 @@ class TestGetDailyCandles:
 
     def test_get_daily_candles_with_period_parameter(self, api, mock_response):
         """기간 구분 파라미터 테스트"""
-        with patch("requests.get") as mock_get:
+        with patch("requests.Session.get") as mock_get:
             mock_get.return_value.status_code = 200
             mock_get.return_value.json.return_value = mock_response
             mock_get.return_value.headers = {"tr_cont": ""}

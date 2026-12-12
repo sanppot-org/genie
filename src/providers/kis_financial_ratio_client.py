@@ -20,7 +20,7 @@ from tenacity import (
 )
 
 from src.hantu.domestic_api import HantuDomesticAPI
-from src.providers.kis_income_statement_client import _RATE_LIMIT_CODE, KisRateLimitError
+from src.hantu.exceptions import KisRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -75,14 +75,7 @@ class KisFinancialRatioClient:
           `api_calls_failed`로 집계(빈 응답과 구분). 빈 리스트는 '정상이나 데이터 없음'만 의미.
         - stac_yymm 없는 행은 skip.
         """
-        try:
-            response = self._api.financial_ratio(ticker)
-        except requests.RequestException:
-            raise
-        except Exception as e:
-            if _RATE_LIMIT_CODE in str(e):
-                raise KisRateLimitError(str(e)) from e
-            raise
+        response = self._api.financial_ratio(ticker)
 
         rows: list[FinancialRatioRow] = []
         for out in response.output:

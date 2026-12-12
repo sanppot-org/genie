@@ -32,9 +32,8 @@ from tenacity import (
 )
 
 from src.hantu.domestic_api import HantuDomesticAPI
-from src.hantu.exceptions import HantuConnectionError
+from src.hantu.exceptions import HantuConnectionError, KisRateLimitError
 from src.hantu.model.domestic import estimate_perform
-from src.providers.kis_income_statement_client import _RATE_LIMIT_CODE, KisRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -158,14 +157,7 @@ class KisEstimateClient:
         - 일시 네트워크 오류/초당거래 초과는 재시도, 그 외는 전파(서비스가 best-effort 처리).
         - 미커버 종목/행 부족 등 매핑 불가 시 빈 리스트.
         """
-        try:
-            res = self._api.estimate_perform(ticker)
-        except requests.RequestException:
-            raise
-        except Exception as e:
-            if _RATE_LIMIT_CODE in str(e):
-                raise KisRateLimitError(str(e)) from e
-            raise
+        res = self._api.estimate_perform(ticker)
 
         periods = res.output4
         if not periods or len(res.output2) < _MIN_O2_ROWS:

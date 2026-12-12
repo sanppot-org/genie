@@ -1,6 +1,7 @@
 """TickerSyncService 통합 테스트 — 인메모리 SQLite + pykrx/KIS mock."""
 
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -297,3 +298,52 @@ def test_sync_inserts_with_null_fields_when_kis_fails(test_session: Session) -> 
     row = test_session.query(Ticker).filter_by(ticker="005930").one()
     assert row.industry_code is None
     assert row.sector_large_code is None
+
+
+def test_sync_records_kis_check_and_skips_recall_until_recheck_interval(test_session: Session) -> None:
+    """KIS가 sector를 비워 줘도 조회 시각을 기록해, 재확인 주기 전에는 재호출하지 않는다."""
+    _seed_pykrx_ticker(test_session, "413630", "빈섹터", active=True)
+    test_session.commit()
+
+    kis_client = MagicMock(spec=KisCompanyClient)
+    kis_client.fetch_industry_info.return_value = None  # 응답은 왔으나 섹터 없음
+    pykrx_results = [PykrxTickerInfo(ticker="413630", name="빈섹터", asset_type=AssetType.KR_STOCK)]
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client)
+    day1 = datetime(2026, 12, 11, 7, 42, tzinfo=UTC)
+
+    with patch.object(PykrxTickerClient, "fetch_all", return_value=pykrx_results):
+        service.sync_pykrx(now=day1)
+        test_session.commit()  # 커밋 후 DB에서 다시 읽은 값으로 판단
+        service.sync_pykrx(now=day1 + timedelta(days=1))
+        assert kis_client.fetch_industry_info.call_count == 1
+
+        service.sync_pykrx(now=day1 + timedelta(days=30))
+        assert kis_client.fetch_industry_info.call_count == 2
+
+
+def test_sync_limits_kis_calls_per_run_prioritizing_new_then_unchecked_then_oldest(test_session: Session) -> None:
+    """실행당 KIS 호출 상한 — 신규 → 미조회 → 오래 전 조회 순. 실패(예외)는 조회 시각을 남기지 않는다."""
+    now = datetime(2026, 12, 12, 7, 42, tzinfo=UTC)
+    for code, checked_days_ago in (("OLD", 60), ("OLDER", 90), ("NEVER", None)):
+        test_session.add(Ticker(
+            ticker=code, name=code, asset_type=AssetType.KR_STOCK, data_source=DataSource.PYKRX.value, active=True,
+            kis_checked_at=None if checked_days_ago is None else now - timedelta(days=checked_days_ago),
+        ))
+    test_session.commit()
+
+    def fetch(code: str) -> None:
+        if code == "NEVER":
+            raise RuntimeError("EGW00201")  # 재시도 소진
+
+    kis_client = MagicMock(spec=KisCompanyClient)
+    kis_client.fetch_industry_info.side_effect = fetch
+    pykrx_results = [PykrxTickerInfo(ticker=code, name=code, asset_type=AssetType.KR_STOCK) for code in ("OLD", "OLDER", "NEVER", "NEW")]
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client, max_kis_calls=3)
+
+    with patch.object(PykrxTickerClient, "fetch_all", return_value=pykrx_results):
+        service.sync_pykrx(now=now)
+
+    assert [c.args[0] for c in kis_client.fetch_industry_info.call_args_list] == ["NEW", "NEVER", "OLDER"]  # OLD는 상한 초과
+    by_ticker = {t.ticker: t for t in test_session.query(Ticker).all()}
+    assert by_ticker["NEVER"].kis_checked_at is None  # 예외 → 다음 실행에서 재시도
+    assert by_ticker["NEW"].kis_checked_at == now

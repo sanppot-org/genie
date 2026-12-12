@@ -2,6 +2,7 @@
 
 KIS 점검 등 외부 소스 장애 시에도 크래시하지 않고 성공한 소스만 시트에 갱신하는지 검증.
 """
+from datetime import datetime
 from unittest.mock import Mock
 
 import pandas as pd
@@ -12,7 +13,12 @@ from src.collector.price_data_collector import (
     USD_KRW_PRICE_ROW,
     GoogleSheetDataCollector,
 )
+from src.constants import TimeZone
 from src.hantu.exceptions import HantuConnectionError
+
+# 2026-06-19(금) KST 기준 장중 / 장외 시각
+MARKET_OPEN = datetime(2026, 6, 19, 10, 0, tzinfo=TimeZone.SEOUL.tz)
+AFTER_CLOSE = datetime(2026, 6, 19, 20, 0, tzinfo=TimeZone.SEOUL.tz)
 
 
 def _close_df(value: float) -> pd.DataFrame:
@@ -32,7 +38,7 @@ class TestCollectPrice:
         mocker.patch("src.collector.price_data_collector.fetch_finance_data_reader", return_value=_close_df(2400.0))
         hantu.get_stock_price.side_effect = HantuConnectionError("KIS 점검")
 
-        collector.collect_price()
+        collector.collect_price(now=MARKET_OPEN)
 
         sheet.batch_update.assert_called_once()
         rows = {u.row for u in sheet.batch_update.call_args[0][0]}
@@ -47,7 +53,7 @@ class TestCollectPrice:
         fdr = mocker.patch("src.collector.price_data_collector.fetch_finance_data_reader")
         hantu.get_stock_price.return_value.output.stck_prpr = "500000"
 
-        collector.collect_price()
+        collector.collect_price(now=MARKET_OPEN)
 
         rows = {u.row for u in sheet.batch_update.call_args[0][0]}
         assert rows == {DOMESTIC_GOLD_PRICE_ROW}
@@ -59,6 +65,18 @@ class TestCollectPrice:
         mocker.patch("src.collector.price_data_collector.fetch_yfinance", side_effect=Exception("장애"))
         hantu.get_stock_price.side_effect = HantuConnectionError("KIS 점검")
 
-        collector.collect_price()
+        collector.collect_price(now=MARKET_OPEN)
 
         sheet.batch_update.assert_not_called()
+
+    def test_after_close_skips_kis_but_updates_fx(self, mocker):
+        """장외 시간에는 국내 금(KIS)을 조회하지 않고 환율·국제 금만 갱신한다."""
+        collector, hantu, sheet = self._make()
+        mocker.patch("src.collector.price_data_collector.fetch_yfinance", return_value=_close_df(1300.0))
+        mocker.patch("src.collector.price_data_collector.fetch_finance_data_reader", return_value=_close_df(2400.0))
+
+        collector.collect_price(now=AFTER_CLOSE)
+
+        hantu.get_stock_price.assert_not_called()
+        rows = {u.row for u in sheet.batch_update.call_args[0][0]}
+        assert rows == {USD_KRW_PRICE_ROW, INTERNATIONAL_GOLD_PRICE_ROW}

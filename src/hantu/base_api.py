@@ -1,14 +1,17 @@
 import logging
+import os
 from pathlib import Path
-from typing import cast
+import threading
+from typing import Any, ClassVar, cast
 
 import requests
 from requests import Response
 
 from src.config import HantuConfig
-from src.hantu.exceptions import HantuConnectionError
+from src.hantu.exceptions import RATE_LIMIT_CODE, HantuConnectionError, KisRateLimitError
 from src.hantu.model import access_token
 from src.hantu.model.domestic.account_type import AccountType
+from src.hantu.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +26,16 @@ class HantuBaseAPI:
         account_type: 계좌 타입 (REAL: 실제 계좌, VIRTUAL: 가상 계좌)
     """
 
+    # 토큰 경로별 공유 캐시·락 — 국내/해외 인스턴스가 같은 경로면 토큰 하나를 공유한다.
+    # 메모리 캐시는 요청마다의 파일 읽기를 없애고, 파일은 프로세스 간(수동 스크립트 등) 공유용으로 남긴다.
+    _token_cache: ClassVar[dict[str, access_token.ResponseBody]] = {}
+    _token_locks: ClassVar[dict[str, threading.Lock]] = {}
+    # 프로세스 전체가 공유하는 HTTP 세션 — 요청마다의 TCP·TLS 연결 수립을 없앤다(urllib3 연결 풀은 스레드 안전,
+    # KIS는 쿠키를 쓰지 않음). 자동 재시도 어댑터는 두지 않는다(주문 POST 중복 전송 방지).
+    _session: ClassVar[requests.Session] = requests.Session()
+    # 앱키별 공유 속도 제한기 — KIS 한도는 앱키 단위라 국내/해외 인스턴스(같은 앱키)가 한도를 나눠 쓴다.
+    _rate_limiters: ClassVar[dict[str, RateLimiter]] = {}
+
     def __init__(self, config: HantuConfig, account_type: AccountType = AccountType.REAL) -> None:
         self.config = config
         self.account_type = account_type
@@ -35,6 +48,7 @@ class HantuBaseAPI:
             self.app_secret = config.app_secret
             self.url_base = config.url_base
             self.token_path = config.token_path
+            rate_limit_per_sec = config.rate_limit_per_sec
         else:  # AccountType.VIRTUAL
             self.cano = config.v_cano
             self.acnt_prdt_cd = config.v_acnt_prdt_cd
@@ -42,64 +56,90 @@ class HantuBaseAPI:
             self.app_secret = config.v_app_secret
             self.url_base = config.v_url_base
             self.token_path = config.v_token_path
+            rate_limit_per_sec = config.v_rate_limit_per_sec
+        self._rate_limiter = self._rate_limiters.setdefault(self.app_key, RateLimiter(rate_limit_per_sec))
 
     def _request(self, method: str, url: str, **kwargs: object) -> Response:
         """KIS API 공통 HTTP 요청 헬퍼.
 
+        모든 KIS 호출(토큰 발급·주문 포함)이 앱키별 공유 속도 제한기를 거친다.
         연결 레벨 실패(ConnectionError/Timeout)를 HantuConnectionError로 번역해 re-raise한다.
         번역만 할 뿐 삼키지 않으므로, 매매 주문 등 호출부는 여전히 실패로 표면화된다.
         기본 timeout을 강제해 점검 중 half-open 커넥션에서 소켓이 무한 대기하는 것을 막는다.
         """
         kwargs.setdefault("timeout", (5, 30))  # (connect 5s, read 30s)
+        self._rate_limiter.acquire()
         try:
-            # requests.get/post로 디스패치 — 기존 호출 표면과 동일(테스트 mock 호환).
-            return cast(Response, getattr(requests, method.lower())(url, **kwargs))
+            return cast(Response, getattr(self._session, method.lower())(url, **kwargs))
         except (requests.ConnectionError, requests.Timeout) as e:
             logger.warning("KIS API 연결 실패 [%s %s]: %s", method.upper(), url, e)
             raise HantuConnectionError(str(e)) from e
 
-    def _make_token(self) -> str:
-        """OAuth2 액세스 토큰 생성"""
+    def _make_token(self) -> access_token.ResponseBody:
+        """OAuth2 액세스 토큰 발급 후 토큰 파일에 저장."""
         request_body = access_token.RequestBody(appkey=self.app_key, appsecret=self.app_secret)
 
         res = self._request("post", f"{self.url_base}/oauth2/tokenP", data=request_body.model_dump_json())
 
-        if res.status_code == 200:
-            response_body = access_token.ResponseBody.model_validate(res.json())
+        if res.status_code != 200:
+            raise Exception(f"KIS 토큰 발급 실패: {res.status_code} {res.text}")
 
-            # 부모 디렉토리 생성
-            token_file = Path(self.token_path)
-            token_file.parent.mkdir(parents=True, exist_ok=True)
-
-            # ResponseBody 전체를 JSON으로 저장
-            token_file.write_text(response_body.model_dump_json())
-
-            logger.info(f"TOKEN : {response_body.access_token}")
-            return response_body.access_token
-        else:
-            logger.error("Get Authentification token fail!")
-            raise Exception()
+        token = access_token.ResponseBody.model_validate(res.json())
+        self._write_token_file(token)
+        logger.info("KIS 토큰 발급 완료 (만료: %s)", token.access_token_token_expired)
+        return token
 
     def _get_token(self) -> str:
-        """토큰 로드, 없거나 만료되면 새로 생성"""
-        token_file = Path(self.token_path)
+        """액세스 토큰 반환 — 메모리 캐시 → 토큰 파일 → 신규 발급 순.
 
-        if not token_file.exists():
-            return self._make_token()
+        유효한 메모리 캐시가 있으면 디스크 I/O 없이 반환한다. 만료 시에는 경로별 락 안에서
+        재확인 후 파일을 읽고(다른 프로세스가 이미 갱신했을 수 있음), 그래도 만료면 1회만 발급한다.
+        동시 갱신이 KIS 토큰 발급 제한(1분 1회)에 걸려 실패하는 경합을 막는다.
+        """
+        cached = self._token_cache.get(self.token_path)
+        if cached is not None and not cached.is_expired():
+            return cached.access_token
 
+        with self._token_locks.setdefault(self.token_path, threading.Lock()):
+            cached = self._token_cache.get(self.token_path)
+            if cached is None or cached.is_expired():
+                cached = self._read_token_file()
+            if cached is None or cached.is_expired():
+                cached = self._make_token()
+            self._token_cache[self.token_path] = cached
+            return cached.access_token
+
+    def _read_token_file(self) -> access_token.ResponseBody | None:
+        """토큰 파일 로드. 없거나 깨졌으면 None."""
         try:
-            data = access_token.ResponseBody.model_validate_json(token_file.read_text())
-        except Exception:
-            return self._make_token()
+            return access_token.ResponseBody.model_validate_json(Path(self.token_path).read_text())
+        except (OSError, ValueError):
+            return None
 
-        # 만료 체크
-        if data.is_expired():
-            return self._make_token()
-
-        return data.access_token
+    def _write_token_file(self, token: access_token.ResponseBody) -> None:
+        """임시 파일에 쓴 뒤 교체 — 다른 프로세스가 쓰다 만 파일을 읽어 재발급하는 일을 막는다."""
+        token_file = Path(self.token_path)
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = token_file.with_name(f"{token_file.name}.{os.getpid()}.tmp")
+        tmp_file.write_text(token.model_dump_json())
+        os.replace(tmp_file, token_file)
 
     @staticmethod
-    def _validate_response(res: Response) -> None:
-        if not res or res.status_code != 200 or res.json()["rt_cd"] != "0":
-            logger.error(f"Error Code : {res.status_code} | {res.text}")
-            raise Exception(f"Error: {res.text}")
+    def _validate_response(res: Response) -> dict[str, Any]:
+        """HTTP 200 + rt_cd "0"이면 파싱한 본문을 반환, 아니면 예외.
+
+        초당 거래건수 초과(msg_cd EGW00201)는 재시도 대상인 `KisRateLimitError`, 그 외는 `Exception`.
+        """
+        try:
+            body = res.json()
+        except ValueError:
+            if res.status_code == 200:
+                raise  # 200인데 JSON이 아니면 기존처럼 requests.JSONDecodeError(RequestException 계열 → provider 재시도)
+            body = None
+        if res.status_code == 200 and isinstance(body, dict) and body.get("rt_cd") == "0":
+            return body
+        if isinstance(body, dict) and body.get("msg_cd") == RATE_LIMIT_CODE:
+            logger.warning("KIS 초당 거래건수 초과: %s", res.text)
+            raise KisRateLimitError(f"Error: {res.text}")
+        logger.error(f"Error Code : {res.status_code} | {res.text}")
+        raise Exception(f"Error: {res.text}")

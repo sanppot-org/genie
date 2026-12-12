@@ -7,12 +7,9 @@ import pytest
 from tenacity import wait_none
 
 from src.hantu.domestic_api import HantuDomesticAPI
+from src.hantu.exceptions import KisRateLimitError
 from src.hantu.model.domestic.income_statement import IncomeStatementOutput, ResponseBody
-from src.providers.kis_income_statement_client import (
-    PERIOD_ANNUAL,
-    KisIncomeStatementClient,
-    KisRateLimitError,
-)
+from src.providers.kis_income_statement_client import PERIOD_ANNUAL, KisIncomeStatementClient
 
 
 def _resp(*outputs: IncomeStatementOutput) -> ResponseBody:
@@ -106,11 +103,9 @@ def test_fetch_returns_empty_on_valid_empty_response() -> None:
 
 
 def test_fetch_retries_on_rate_limit() -> None:
-    """초당 거래건수 초과(EGW00201)는 KisRateLimitError로 재시도(stop_after_attempt=5)."""
+    """초당 거래건수 초과(API가 던지는 KisRateLimitError)는 재시도(stop_after_attempt=5)."""
     api = MagicMock(spec=HantuDomesticAPI)
-    api.income_statement.side_effect = Exception(
-        'Error: {"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}'
-    )
+    api.income_statement.side_effect = KisRateLimitError("EGW00201")
     client = KisIncomeStatementClient(api)
 
     original_wait = KisIncomeStatementClient.fetch.retry.wait  # type: ignore[attr-defined]

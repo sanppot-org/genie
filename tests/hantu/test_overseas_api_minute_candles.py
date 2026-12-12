@@ -68,7 +68,7 @@ class TestGetMinuteCandles:
             ],
         }
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         result = api.get_minute_candles(symbol="TSLA", minute_interval=OverseasMinuteInterval.MIN_1)
@@ -165,7 +165,7 @@ class TestGetMinuteCandles:
             ],
         }
 
-        mock_get = mocker.patch("requests.get")
+        mock_get = mocker.patch("requests.Session.get")
         mock_get.side_effect = [first_response, second_response]
 
         # When - limit=2를 지정하여 target_count가 2가 되도록 설정
@@ -214,7 +214,7 @@ class TestGetMinuteCandles:
             "output2": [],
         }
 
-        mock_get = mocker.patch("requests.get", return_value=mock_response)
+        mock_get = mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         api.get_minute_candles(symbol="AAPL", exchange_code=OverseasMarketCode.NYS, minute_interval=OverseasMinuteInterval.MIN_5, limit=60)
@@ -240,7 +240,7 @@ class TestGetMinuteCandles:
         mock_response.status_code = 400
         mock_response.text = "Bad Request"
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When & Then
         with pytest.raises(Exception, match="Error: Bad Request"):

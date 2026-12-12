@@ -1,7 +1,6 @@
 from datetime import date
 from datetime import time as time_obj
 import logging
-import time
 
 from src.common.order_direction import OrderDirection
 from src.hantu.base_api import HantuBaseAPI
@@ -94,9 +93,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return psbl_order.ResponseBody.model_validate(res.json())
+        return psbl_order.ResponseBody.model_validate(data)
 
     def get_stock_price(self, ticker: str, market_code: MarketCode = MarketCode.KRX) -> stock_price.ResponseBody:
         """주식 현재가 시세 조회
@@ -124,9 +123,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return stock_price.ResponseBody.model_validate(res.json())
+        return stock_price.ResponseBody.model_validate(data)
 
     def search_stock_info(self, ticker: str) -> search_stock_info.ResponseBody:
         """주식기본조회 — 종목코드로 업종/섹터 분류 등 메타데이터 조회.
@@ -152,9 +151,9 @@ class HantuDomesticAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return search_stock_info.ResponseBody.model_validate(res.json())
+        return search_stock_info.ResponseBody.model_validate(data)
 
     def income_statement(self, ticker: str, div_cls_code: str) -> income_statement.ResponseBody:
         """국내주식 손익계산서 조회 — 결산기별 매출/영업이익/순이익 등.
@@ -183,9 +182,9 @@ class HantuDomesticAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return income_statement.ResponseBody.model_validate(res.json())
+        return income_statement.ResponseBody.model_validate(data)
 
     def financial_ratio(self, ticker: str, div_cls_code: str = "0") -> financial_ratio.ResponseBody:
         """국내주식 재무비율 조회 — 결산기별 ROE/성장률/부채비율 등.
@@ -214,9 +213,9 @@ class HantuDomesticAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return financial_ratio.ResponseBody.model_validate(res.json())
+        return financial_ratio.ResponseBody.model_validate(data)
 
     def estimate_perform(self, ticker: str) -> estimate_perform.ResponseBody:
         """국내주식 종목추정실적 조회 — 증권사 컨센서스 기반 연간 추정(확정 3 + 추정 2년).
@@ -241,9 +240,9 @@ class HantuDomesticAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return estimate_perform.ResponseBody.model_validate(res.json())
+        return estimate_perform.ResponseBody.model_validate(data)
 
     def sell_market_order(self, ticker: str, quantity: int) -> order.ResponseBody:
         """시장가 매도 주문
@@ -356,9 +355,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("post", url, headers=header.model_dump(by_alias=True), data=body.model_dump_json())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return order.ResponseBody.model_validate(res.json())
+        return order.ResponseBody.model_validate(data)
 
     def _get_balance_recursive(
             self,
@@ -401,9 +400,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        response_body = balance.ResponseBody.model_validate(res.json())
+        response_body = balance.ResponseBody.model_validate(data)
 
         # 현재 페이지 데이터 누적
         accumulated_output1.extend(response_body.output1)
@@ -414,8 +413,6 @@ class HantuDomesticAPI(HantuBaseAPI):
         response_tr_cont = res.headers.get("tr_cont", "")
 
         if response_tr_cont in ["M", "F"]:  # 다음 페이지 존재
-            # API 호출 간격 (과부하 방지)
-            time.sleep(0.1)
             # 재귀 호출로 다음 페이지 가져오기
             return self._get_balance_recursive(
                 ctx_area_fk100=response_body.ctx_area_fk100,
@@ -469,9 +466,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return chart.DailyChartResponseBody.model_validate(res.json())
+        return chart.DailyChartResponseBody.model_validate(data)
 
     def get_minute_chart(
             self,
@@ -511,9 +508,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return chart.MinuteChartResponseBody.model_validate(res.json())
+        return chart.MinuteChartResponseBody.model_validate(data)
 
     def get_dividend_history(
             self,
@@ -572,9 +569,9 @@ class HantuDomesticAPI(HantuBaseAPI):
         )
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        body = dividend.ResponseBody.model_validate(res.json())
+        body = dividend.ResponseBody.model_validate(data)
         accumulated.extend(body.output1)
 
         # KIS `ksdinfo_dividend`는 응답 body에 cts를 주지 않는다.
@@ -585,7 +582,6 @@ class HantuDomesticAPI(HantuBaseAPI):
             last = body.output1[-1]
             if last.record_date and last.sht_cd:
                 next_cts = f"{last.record_date}{last.sht_cd}"
-                time.sleep(0.1)
                 return self._get_dividend_recursive(
                     from_date=from_date,
                     to_date=to_date,

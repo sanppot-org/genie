@@ -43,6 +43,9 @@ _EXCHANGE_MAP: dict[str, OverseasExchangeCode] = {
     "AMS": OverseasExchangeCode.AMEX,
 }
 
+# 대조 대상 (config, 활성 포지션, PENDING 주문들, 거래소)
+_ReconcileTarget = tuple[InfiniteBuyingConfig, InfiniteBuyingPosition, list[InfiniteBuyingOrder], OverseasExchangeCode]
+
 logger = logging.getLogger(__name__)
 
 
@@ -160,28 +163,46 @@ class InfiniteBuyingService:
         ))
 
     def reconcile_fills(self, start_date: date, end_date: date) -> ReconcileResult:
-        """KIS 체결조회로 PENDING 주문을 대조해 평단·T·사이클·회당금액을 갱신한다."""
+        """KIS 체결조회로 PENDING 주문을 대조해 평단·T·사이클·회당금액을 갱신한다.
+
+        체결조회는 전종목(symbol="%") 기준이라 거래소별 1회만 호출하고, DB 트랜잭션 밖에서 수행한다.
+        조회 이후 새로 생긴 PENDING 주문은 조회 결과에 없으므로 PENDING으로 남아 다음 대조에서 처리된다.
+        """
+        with self._database.session_scope() as session:
+            exchanges = {exchange for *_, exchange in self._pending_targets(session)}
+
+        fills_by_exchange = {
+            exchange: {r.odno: r for r in self._api.inquire_ccnl(start_date.strftime("%Y%m%d"), end_date.strftime("%Y%m%d"), exchange)}
+            for exchange in exchanges
+        }
+
         result = ReconcileResult()
         with self._database.session_scope() as session:
-            configs = InfiniteBuyingConfigRepository(session).find_active()
-            pos_repo = InfiniteBuyingPositionRepository(session)
-            for cfg in configs:
-                position = pos_repo.find_active_by_ticker(cfg.ticker_id)
-                if position is None:
-                    continue
-                pending = InfiniteBuyingOrderRepository(session).find_pending_by_position(position.id)
-                if not pending:
-                    continue
-                ticker = session.query(Ticker).filter(Ticker.id == cfg.ticker_id).one()
-                exchange = _EXCHANGE_MAP.get(ticker.exchange or "")
-                if exchange is None:
-                    continue
-                records = self._api.inquire_ccnl(start_date.strftime("%Y%m%d"), end_date.strftime("%Y%m%d"), exchange)
-                by_odno = {r.odno: r for r in records}
+            for cfg, position, pending, exchange in self._pending_targets(session):
                 result.positions += 1
-                if self._apply_fills(session, cfg, position, pending, by_odno, result, end_date):
+                if self._apply_fills(session, cfg, position, pending, fills_by_exchange.get(exchange, {}), result, end_date):
                     result.cycles_closed += 1
         return result
+
+    @staticmethod
+    def _pending_targets(session: Session) -> list[_ReconcileTarget]:
+        """대조 대상 — 활성 포지션에 PENDING 주문이 있고 거래소가 매핑되는 config 목록."""
+        targets: list[_ReconcileTarget] = []
+        pos_repo = InfiniteBuyingPositionRepository(session)
+        order_repo = InfiniteBuyingOrderRepository(session)
+        for cfg in InfiniteBuyingConfigRepository(session).find_active():
+            position = pos_repo.find_active_by_ticker(cfg.ticker_id)
+            if position is None:
+                continue
+            pending = order_repo.find_pending_by_position(position.id)
+            if not pending:
+                continue
+            ticker = session.query(Ticker).filter(Ticker.id == cfg.ticker_id).one()
+            exchange = _EXCHANGE_MAP.get(ticker.exchange or "")
+            if exchange is None:
+                continue
+            targets.append((cfg, position, pending, exchange))
+        return targets
 
     def _apply_fills(
         self,

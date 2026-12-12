@@ -28,7 +28,7 @@ def _build_service(
     kis = MagicMock()
     kis.fetch.side_effect = lambda code: rows_by_code[code]
 
-    service = FinancialRatioSyncService(database=MagicMock(), kis_client=kis, throttle_sec=0)
+    service = FinancialRatioSyncService(database=MagicMock(), kis_client=kis)
     # DB 접근(세션/Postgres upsert)을 우회: 내부 메서드를 직접 스텁.
     service._load_targets = lambda: targets  # type: ignore[method-assign]
     service._latest_by_ticker = lambda: latest  # type: ignore[method-assign]

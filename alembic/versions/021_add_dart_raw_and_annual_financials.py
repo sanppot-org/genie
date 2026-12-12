@@ -1,7 +1,7 @@
 """Add DART raw report cache and annual financials tables
 
-Revision ID: 020_dart_annual_financials
-Revises: 019_infinite_buying
+Revision ID: 021_dart_annual_financials
+Revises: 020_ticker_kis_checked_at
 Create Date: 2026-12-12
 
 주주환원 스크리너: DART 원본 응답 캐시(dart_raw_reports) + 정규화 연간 재무(stock_annual_financials).
@@ -17,8 +17,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision: str = "020_dart_annual_financials"
-down_revision: str | Sequence[str] | None = "019_infinite_buying"
+revision: str = "021_dart_annual_financials"
+down_revision: str | Sequence[str] | None = "020_ticker_kis_checked_at"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
