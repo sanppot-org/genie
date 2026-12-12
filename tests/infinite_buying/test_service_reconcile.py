@@ -145,3 +145,34 @@ def test_reconcile_full_liquidation_full_compounding(db: Database) -> None:
         assert active is not None and active.cycle_no == 2 and active.holding_qty == 0
         # 복리: 250 + 40/40 = 251.0 (반복리 250.5가 아님)
         assert active.per_round_amount == 251.0
+
+
+def test_reconcile_queries_each_exchange_once(db: Database) -> None:
+    """같은 거래소 종목이 여럿이어도 전종목 체결조회는 거래소당 1회만 호출하고, 결과를 종목별로 대조한다."""
+    api = MagicMock()
+    api.inquire_ccnl.return_value = [_rec("ODNO_A", "02", "4", "50.00"), _rec("ODNO_B", "02", "2", "30.00")]
+    with db.session_scope() as s:
+        for symbol, odno in (("TQQQ", "ODNO_A"), ("SOXL", "ODNO_B")):
+            t = Ticker(ticker=symbol, name=symbol, asset_type=AssetType.US_STOCK, data_source=DataSource.FDR.value, exchange="NAS")
+            s.add(t)
+            s.flush()
+            s.add(InfiniteBuyingConfig(ticker_id=t.id, division=40, base_gap=15.0, allocation=10000.0, compounding="half", sell_limit_pct=15.0, active=True))
+            pos = InfiniteBuyingPosition(
+                ticker_id=t.id, cycle_no=1, holding_qty=0, cumulative_buy=0.0, per_round_amount=250.0, phase="first_half", status="active", realized_pnl=0.0,
+            )
+            s.add(pos)
+            s.flush()
+            s.add(InfiniteBuyingOrder(
+                position_id=pos.id, kis_order_no=odno, side="buy", order_kind="first_buy",
+                order_division="LOC", target_price=57.5, qty=4, status="pending", filled_qty=0,
+            ))
+
+    service = InfiniteBuyingService(database=db, overseas_api=api)
+    result = service.reconcile_fills(date(2026, 6, 19), date(2026, 6, 19))
+
+    assert api.inquire_ccnl.call_count == 1
+    assert result.positions == 2 and result.filled == 2
+    with db.session_scope() as s:
+        repo = InfiniteBuyingOrderRepository(s)
+        assert repo.find_by_kis_order_no("ODNO_A").filled_qty == 4
+        assert repo.find_by_kis_order_no("ODNO_B").filled_qty == 2
