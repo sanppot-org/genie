@@ -70,6 +70,23 @@ def raw_table(row: CompanyResult) -> pd.DataFrame:
     return pd.DataFrame(out, columns=_RAW_COLUMNS)
 
 
+_DECIMAL_COLUMNS = {"EPS(원값)": "{:,.2f}", "EPS(보정)": "{:,.2f}", "DPS(원값)": "{:,.2f}", "DPS(보정)": "{:,.2f}", "보정계수 g": "{:.6g}"}
+_PLAIN_COLUMNS = {"연도", "결산일", "연결/별도", "매칭 계정", "접수번호", "플래그"}
+
+
+def format_raw_table(table: pd.DataFrame) -> str:
+    """콘솔 대조용 문자열 — 금액·주식수는 쉼표 원값(과학표기 없음), 결측은 '-'."""
+
+    def fmt(template: str, v: object) -> str:
+        return "-" if v is None or pd.isna(v) else template.format(v)  # type: ignore[call-overload]
+
+    text = table.copy().astype(object)
+    for c in table.columns:
+        if c not in _PLAIN_COLUMNS:
+            text[c] = [fmt(_DECIMAL_COLUMNS.get(c, "{:,.0f}"), v) for v in table[c]]
+    return text.to_string(index=False)
+
+
 def _raw_sheet(rows: list[CompanyResult], raw_codes: set[str] | None) -> pd.DataFrame:
     targets = [r for r in rows if (r.company.code in raw_codes if raw_codes is not None else r.classification == "통과")]
     frames = [raw_table(r).assign(종목코드=r.company.code) for r in targets]

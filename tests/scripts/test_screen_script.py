@@ -52,17 +52,20 @@ def test_screen_script_writes_output_and_prints_raw_table(
     out = tmp_path / "sub" / "r.xlsx"
     module = _load_screen()
     monkeypatch.setattr(module, "ApplicationContainer", lambda: container)
-    monkeypatch.setattr(sys, "argv", ["screen", "--market", "kr", "--years", "10", "--as-of-year", "2025", "--tickers", "005930", "--output", str(out), "--charts"])
+    monkeypatch.setattr(sys, "argv", ["screen", "--market", "kr", "--years", "10", "--as-of-year", "2025", "--tickers", "005930,999999", "--output", str(out), "--charts"])
     try:
         module.main()
     finally:
         container.pykrx_ticker_client.reset_override()
 
-    stdout = capsys.readouterr().out
+    captured = capsys.readouterr()
+    stdout, stderr = captured.out, captured.err
     assert "최종 통과: 1" in stdout and str(out) in stdout and "005930 삼성전자" in stdout and "접수번호" in stdout
+    assert "21,589,249,973" in stdout and "e+" not in stdout and "21,589.25" in stdout  # 2025 순이익·EPS: 과학표기 없이 쉼표 원값
     book = pd.read_excel(out, sheet_name=None, dtype={"종목코드": str})
     assert list(book["통과"]["종목코드"]) == ["005930"] and set(book["연도별 원자료"]["종목코드"]) == {"005930"}
     assert (out.parent / "charts" / "005930.png").exists()
+    assert "경고: 결과에 없는 종목: 999999" in stderr and "005930" not in stderr
 
 
 def test_screen_script_us_market_exits_before_touching_db(monkeypatch: pytest.MonkeyPatch) -> None:

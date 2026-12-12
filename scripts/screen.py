@@ -12,12 +12,13 @@ import argparse
 from datetime import date
 import logging
 from pathlib import Path
+import sys
 
 from src.container import ApplicationContainer
 from src.service.dart_financial_collector import default_as_of_year
 from src.service.shareholder_screener.config import load_config
 from src.service.shareholder_screener.provider import KrDataProvider
-from src.service.shareholder_screener.report import raw_table, summary_lines, write_charts, write_excel
+from src.service.shareholder_screener.report import format_raw_table, raw_table, summary_lines, write_charts, write_excel
 from src.service.shareholder_screener.service import ShareholderScreenerService
 
 US_NOT_IMPLEMENTED = "미국 시장은 아직 구현되지 않았습니다 (DataProvider 자리만 존재)"
@@ -62,9 +63,12 @@ def main() -> None:
         print(line)
     print(args.output)
     if universe:
+        missing = sorted(set(universe) - {r.company.code for r in result.rows})
+        if missing:
+            print(f"경고: 결과에 없는 종목: {', '.join(missing)}", file=sys.stderr)
         for row in result.rows:
             print(f"\n== {row.company.code} {row.company.name} ==")
-            print(raw_table(row).to_string(index=False))
+            print(format_raw_table(raw_table(row)))
 
 
 if __name__ == "__main__":
