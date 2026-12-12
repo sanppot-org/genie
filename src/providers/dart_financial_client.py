@@ -106,9 +106,6 @@ class DartFinancialClient:
             res = self._get_with_retry(endpoint, params)
         except _RetryableDartError as e:
             raise DartApiError(str(e)) from e
-        except requests.RequestException as e:
-            # requests 예외 메시지에 쿼리스트링(crtfc_key)이 포함될 수 있어 타입명만 노출
-            raise DartApiError(f"DART 네트워크 오류 endpoint={endpoint}: {type(e).__name__}") from None
         if endpoint == ENDPOINT_FINANCIALS:
             res = DartResponse(res.status, res.message, [r for r in res.rows if r.get("sj_div") != "SCE"])
         return res
@@ -116,13 +113,17 @@ class DartFinancialClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=2, min=2, max=10),
-        retry=retry_if_exception_type((requests.RequestException, _RetryableDartError)),
+        retry=retry_if_exception_type(_RetryableDartError),
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
     def _get_with_retry(self, endpoint: str, params: dict[str, str | int]) -> DartResponse:
         self._throttle()
-        resp = requests.get(f"{_BASE_URL}/{endpoint}.json", params=params, timeout=_REQUEST_TIMEOUT_SEC)
+        try:
+            resp = requests.get(f"{_BASE_URL}/{endpoint}.json", params=params, timeout=_REQUEST_TIMEOUT_SEC)
+        except requests.RequestException as e:
+            # requests 예외 메시지에 쿼리스트링(crtfc_key)이 포함될 수 있어 타입명만 노출(로그·예외 모두)
+            raise _RetryableDartError(f"DART 네트워크 오류 endpoint={endpoint}: {type(e).__name__}") from None
         if resp.status_code >= 500:
             raise _RetryableDartError(f"DART HTTP {resp.status_code} endpoint={endpoint}")
         body = resp.json()

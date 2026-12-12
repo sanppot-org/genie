@@ -83,3 +83,14 @@ def test_corp_code_of_is_lazy_and_maps_failure_to_none():
         assert c.corp_code_of("999999") is None
         assert c.corp_code_of("005930") == "00126380"
         reader_cls.assert_called_once_with("dummy")
+
+
+def test_api_key_never_leaks_into_logs_or_exception(fake_get, caplog):
+    c = DartFinancialClient(OpenDartConfig(DART_API_KEY="TESTKEY123"))
+    err = requests.ConnectionError("HTTPSConnectionPool: url: /api/alotMatter.json?crtfc_key=TESTKEY123&corp_code=1")
+    fake_get.side_effect = [err, err, err]
+    with caplog.at_level("DEBUG"), pytest.raises(DartApiError) as exc_info:
+        c.fetch(ENDPOINT_DIVIDENDS, "00126380", 2024)
+    assert fake_get.call_count == 3
+    assert "TESTKEY123" not in str(exc_info.value) and "TESTKEY123" not in repr(exc_info.value.__cause__)
+    assert caplog.records and all("TESTKEY123" not in r.getMessage() for r in caplog.records)
