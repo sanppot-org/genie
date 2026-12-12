@@ -1,6 +1,8 @@
 import logging
+import os
 from pathlib import Path
-from typing import cast
+import threading
+from typing import ClassVar, cast
 
 import requests
 from requests import Response
@@ -22,6 +24,11 @@ class HantuBaseAPI:
         config: 한투 API 설정
         account_type: 계좌 타입 (REAL: 실제 계좌, VIRTUAL: 가상 계좌)
     """
+
+    # 토큰 경로별 공유 캐시·락 — 국내/해외 인스턴스가 같은 경로면 토큰 하나를 공유한다.
+    # 메모리 캐시는 요청마다의 파일 읽기를 없애고, 파일은 프로세스 간(수동 스크립트 등) 공유용으로 남긴다.
+    _token_cache: ClassVar[dict[str, access_token.ResponseBody]] = {}
+    _token_locks: ClassVar[dict[str, threading.Lock]] = {}
 
     def __init__(self, config: HantuConfig, account_type: AccountType = AccountType.REAL) -> None:
         self.config = config
@@ -58,45 +65,54 @@ class HantuBaseAPI:
             logger.warning("KIS API 연결 실패 [%s %s]: %s", method.upper(), url, e)
             raise HantuConnectionError(str(e)) from e
 
-    def _make_token(self) -> str:
-        """OAuth2 액세스 토큰 생성"""
+    def _make_token(self) -> access_token.ResponseBody:
+        """OAuth2 액세스 토큰 발급 후 토큰 파일에 저장."""
         request_body = access_token.RequestBody(appkey=self.app_key, appsecret=self.app_secret)
 
         res = self._request("post", f"{self.url_base}/oauth2/tokenP", data=request_body.model_dump_json())
 
-        if res.status_code == 200:
-            response_body = access_token.ResponseBody.model_validate(res.json())
+        if res.status_code != 200:
+            raise Exception(f"KIS 토큰 발급 실패: {res.status_code} {res.text}")
 
-            # 부모 디렉토리 생성
-            token_file = Path(self.token_path)
-            token_file.parent.mkdir(parents=True, exist_ok=True)
-
-            # ResponseBody 전체를 JSON으로 저장
-            token_file.write_text(response_body.model_dump_json())
-
-            logger.info(f"TOKEN : {response_body.access_token}")
-            return response_body.access_token
-        else:
-            logger.error("Get Authentification token fail!")
-            raise Exception()
+        token = access_token.ResponseBody.model_validate(res.json())
+        self._write_token_file(token)
+        logger.info("KIS 토큰 발급 완료 (만료: %s)", token.access_token_token_expired)
+        return token
 
     def _get_token(self) -> str:
-        """토큰 로드, 없거나 만료되면 새로 생성"""
-        token_file = Path(self.token_path)
+        """액세스 토큰 반환 — 메모리 캐시 → 토큰 파일 → 신규 발급 순.
 
-        if not token_file.exists():
-            return self._make_token()
+        유효한 메모리 캐시가 있으면 디스크 I/O 없이 반환한다. 만료 시에는 경로별 락 안에서
+        재확인 후 파일을 읽고(다른 프로세스가 이미 갱신했을 수 있음), 그래도 만료면 1회만 발급한다.
+        동시 갱신이 KIS 토큰 발급 제한(1분 1회)에 걸려 실패하는 경합을 막는다.
+        """
+        cached = self._token_cache.get(self.token_path)
+        if cached is not None and not cached.is_expired():
+            return cached.access_token
 
+        with self._token_locks.setdefault(self.token_path, threading.Lock()):
+            cached = self._token_cache.get(self.token_path)
+            if cached is None or cached.is_expired():
+                cached = self._read_token_file()
+            if cached is None or cached.is_expired():
+                cached = self._make_token()
+            self._token_cache[self.token_path] = cached
+            return cached.access_token
+
+    def _read_token_file(self) -> access_token.ResponseBody | None:
+        """토큰 파일 로드. 없거나 깨졌으면 None."""
         try:
-            data = access_token.ResponseBody.model_validate_json(token_file.read_text())
-        except Exception:
-            return self._make_token()
+            return access_token.ResponseBody.model_validate_json(Path(self.token_path).read_text())
+        except (OSError, ValueError):
+            return None
 
-        # 만료 체크
-        if data.is_expired():
-            return self._make_token()
-
-        return data.access_token
+    def _write_token_file(self, token: access_token.ResponseBody) -> None:
+        """임시 파일에 쓴 뒤 교체 — 다른 프로세스가 쓰다 만 파일을 읽어 재발급하는 일을 막는다."""
+        token_file = Path(self.token_path)
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = token_file.with_name(f"{token_file.name}.{os.getpid()}.tmp")
+        tmp_file.write_text(token.model_dump_json())
+        os.replace(tmp_file, token_file)
 
     @staticmethod
     def _validate_response(res: Response) -> None:
