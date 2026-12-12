@@ -37,6 +37,13 @@ class DartRawReportRepository:
             )
         )
 
+    def find_corp_stock_pairs(self) -> list[tuple[str, str]]:
+        """원본이 있는 (corp_code, stock_code) 쌍 전체 (정규화 대상 회사 목록)."""
+        rows = self.session.execute(
+            select(DartRawReport.corp_code, DartRawReport.stock_code).distinct().order_by(DartRawReport.corp_code, DartRawReport.stock_code)
+        ).all()
+        return [(r.corp_code, r.stock_code) for r in rows]
+
     def upsert(self, report: DartRawReport) -> None:
         """5개 PK 기준 단건 UPSERT. status/payload/fetched_at/stock_code 갱신."""
         stmt = insert(DartRawReport).values(
