@@ -102,7 +102,9 @@ def _samsung_fetch(endpoint: str, corp_code: str, year: int, fs_div: str | None 
     return DartResponse("000", "", json.loads((_DART_FIXTURES / f"005930_2024_{name}.json").read_text()))
 
 
-def test_DART_재무_수집_스크립트는_원본과_정규화_결과를_커밋한다(file_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_DART_재무_수집_스크립트는_원본과_정규화_결과를_커밋한다(
+    file_db: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
     dart = MagicMock()
     dart.corp_code_of.return_value = "00126380"
     dart.fetch.side_effect = _samsung_fetch
@@ -117,6 +119,8 @@ def test_DART_재무_수집_스크립트는_원본과_정규화_결과를_커밋
         container.dart_financial_client.reset_override()
 
     assert exit_info.value.code in (0, None)
+    summary = [line for line in capsys.readouterr().out.splitlines() if line.startswith(("CollectResult", "NormalizeResult"))]
+    assert len(summary) == 2 and "saved=33" in summary[0] and "years_written=11" in summary[1]
     with file_db.SessionLocal() as verify:
         assert verify.query(DartRawReport).count() == 33  # 2015..2025 11개 연도 x 3 엔드포인트
         assert verify.query(StockAnnualFinancial).count() == 11
@@ -135,3 +139,11 @@ def test_시가총액_순서_조회가_실패하면_종목코드순으로_폴백
         [MarketCapRow("000660", 1.0, 100.0, 1), MarketCapRow("005930", 1.0, 300.0, 1)],
     ]
     assert module._order_by_market_cap(["000660", "005930", "999999"], ticker_client, date(2026, 12, 12)) == ["005930", "000660", "999999"]
+
+
+def test_시가총액_조회에서_예상치_못한_예외가_나도_종목코드순으로_폴백한다(caplog: pytest.LogCaptureFixture) -> None:
+    module = _load_script("collect_dart_financials")
+    ticker_client = MagicMock()
+    ticker_client.fetch_market_cap.side_effect = KeyError("종가")
+    assert module._order_by_market_cap(["005930", "000660"], ticker_client, date(2026, 12, 12)) == ["000660", "005930"]
+    assert "KeyError" in caplog.text

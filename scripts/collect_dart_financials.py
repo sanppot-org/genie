@@ -18,7 +18,7 @@ import sys
 
 from src.constants import KST, AssetType
 from src.container import ApplicationContainer
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, KrxAuthError, PykrxTickerClient
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, PykrxTickerClient
 from src.scheduled_tasks.scope import configure_db_scoped, db_scoped
 from src.service.dart_financial_collector import CollectResult, default_as_of_year, screening_universe
 from src.service.dart_financial_normalizer import NormalizeResult
@@ -36,8 +36,8 @@ def _order_by_market_cap(stock_codes: list[str], ticker_client: PykrxTickerClien
             rows = ticker_client.fetch_market_cap(base_date)
         except EmptyPykrxResponseError:
             continue
-        except KrxAuthError as e:
-            logger.warning("시가총액 조회 불가(KRX 인증) — 종목코드순으로 진행: %s", e)
+        except Exception as e:  # 시총은 정렬 최적화일 뿐 — KrxAuthError·네트워크·파싱 오류로 수집을 막지 않는다
+            logger.warning("시가총액 조회 실패(%s: %s) — 종목코드순으로 진행", type(e).__name__, e)
             return sorted(stock_codes)
         cap = {r.ticker: r.market_cap for r in rows}
         logger.info("시가총액 기준일 %s (%d종목)", base_date, len(rows))
@@ -78,9 +78,9 @@ def main() -> None:
     collected: CollectResult | None = None
     if not args.normalize_only:
         collected = container.dart_financial_collector().collect(stock_codes, years, args.budget, refresh=args.refresh)
-        logger.info("수집 결과: %s", collected)
+        print(collected)
     normalized: NormalizeResult = container.dart_financial_normalizer().normalize(stock_codes)
-    logger.info("정규화 결과: %s", normalized)
+    print(normalized)
 
     failed = (collected is not None and (collected.stopped_reason in ("quota", "maintenance") or collected.failed > 0)) or normalized.failed > 0
     sys.exit(1 if failed else 0)

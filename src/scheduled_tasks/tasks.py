@@ -16,6 +16,7 @@ from src.common.google_sheet.client import GoogleSheetClient
 from src.common.slack.client import SlackClient
 from src.constants import KST, MIN_ALLOCATED_BALANCE, RESERVED_BALANCE, AssetType
 from src.container import ApplicationContainer
+from src.database.database import Database
 from src.database.ticker_repository import TickerRepository
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError
@@ -475,7 +476,7 @@ _DART_WEEKLY_BUDGET = 3000
 def collect_dart_financials_weekly(
         collector: DartFinancialCollector = Provide[ApplicationContainer.dart_financial_collector],
         normalizer: DartFinancialNormalizer = Provide[ApplicationContainer.dart_financial_normalizer],
-        ticker_repository: TickerRepository = Provide[ApplicationContainer.ticker_repository],
+        database: Database = Provide[ApplicationContainer.database],
         slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
 ) -> None:
     """DART 재무 증분 수집 + 정규화 (주 1회). 최신 사업연도만, 일일 예산 3,000콜.
@@ -485,7 +486,9 @@ def collect_dart_financials_weekly(
     """
     year = default_as_of_year(datetime.now(KST).date())
     try:
-        stock_codes = screening_universe(ticker_repository.find_by_asset_type(AssetType.KR_STOCK))
+        # 종목 조회는 짧은 독립 세션에서 끝낸다 — DART 호출(수 분) 동안 트랜잭션을 열어 두지 않는다(요청 세션 미사용).
+        with database.session_scope() as session:
+            stock_codes = screening_universe(TickerRepository(session).find_by_asset_type(AssetType.KR_STOCK))
         collected = collector.collect(stock_codes, [year], daily_budget=_DART_WEEKLY_BUDGET)
         normalized = normalizer.normalize(stock_codes)
         logger.info("DART 재무 수집 완료 year=%d %s | 정규화 %s", year, collected, normalized)

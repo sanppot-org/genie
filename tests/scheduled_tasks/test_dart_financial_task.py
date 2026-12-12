@@ -1,6 +1,8 @@
 """collect_dart_financials_weekly 스케줄 task 분기 테스트."""
 
-from unittest.mock import MagicMock
+from collections.abc import Iterator
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -12,10 +14,28 @@ from src.service.dart_financial_collector import CollectResult
 from src.service.dart_financial_normalizer import NormalizeResult
 
 
-def _run(collector: MagicMock, normalizer: MagicMock, slack: MagicMock, stock_codes: list[str] | None = None) -> None:
-    collect_dart_financials_weekly.__wrapped__(  # type: ignore[attr-defined]
-        collector=collector, normalizer=normalizer, slack_client=slack, ticker_repository=_ticker_repo(stock_codes or ["005930", "000660"]),
-    )
+class _FakeDatabase:
+    """session_scope 진입/종료 상태를 기록한다."""
+
+    def __init__(self) -> None:
+        self.open_scopes = 0
+        self.scopes_used = 0
+
+    @contextmanager
+    def session_scope(self) -> Iterator[MagicMock]:
+        self.open_scopes += 1
+        self.scopes_used += 1
+        try:
+            yield MagicMock()
+        finally:
+            self.open_scopes -= 1
+
+
+def _run(collector: MagicMock, normalizer: MagicMock, slack: MagicMock, database: _FakeDatabase | None = None) -> None:
+    with patch("src.scheduled_tasks.tasks.TickerRepository", return_value=_ticker_repo(["005930", "000660"])):
+        collect_dart_financials_weekly.__wrapped__(  # type: ignore[attr-defined]
+            collector=collector, normalizer=normalizer, database=database or _FakeDatabase(), slack_client=slack,
+        )
 
 
 def _ticker_repo(codes: list[str]) -> MagicMock:
@@ -58,7 +78,22 @@ def test_인증오류는_slack_알림하고_롤백표시() -> None:
     collector, normalizer, slack = MagicMock(), MagicMock(), MagicMock()
     collector.collect.side_effect = DartAuthError("011")
 
-    _run(collector, normalizer, slack)
+    with patch("src.scheduled_tasks.tasks.mark_rollback_only") as rollback:
+        _run(collector, normalizer, slack)
 
+    rollback.assert_called_once()
     assert "DART 재무 수집 실패" in slack.send_status.call_args.args[0]
     normalizer.normalize.assert_not_called()
+
+
+def test_종목_조회_트랜잭션은_DART_호출_전에_닫힌다() -> None:
+    database = _FakeDatabase()
+    collector, normalizer, slack = MagicMock(), MagicMock(), MagicMock()
+    open_during_calls: list[int] = []
+    collector.collect.side_effect = lambda *a, **k: (open_during_calls.append(database.open_scopes), _result())[1]
+    normalizer.normalize.side_effect = lambda *a, **k: (open_during_calls.append(database.open_scopes), NormalizeResult(0, 0))[1]
+
+    _run(collector, normalizer, slack, database)
+
+    assert database.scopes_used == 1
+    assert open_during_calls == [0, 0]
