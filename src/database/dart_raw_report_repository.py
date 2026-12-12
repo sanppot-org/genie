@@ -1,0 +1,53 @@
+"""DartRawReport Repository (복합 PK·id 없음 → BaseRepository 미사용)."""
+
+from datetime import datetime
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from src.database.models import DartRawReport
+
+_PK_COLUMNS = ["corp_code", "endpoint", "bsns_year", "reprt_code", "fs_div"]
+_UPDATE_COLUMNS = ("stock_code", "status", "payload", "fetched_at")
+
+
+class DartRawReportRepository:
+    """DART 원본 응답 캐시 리포지토리."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def find_keys(self, corp_code: str) -> dict[tuple[str, int, str], tuple[str, datetime]]:
+        """corp_code의 캐시 키 (endpoint, bsns_year, fs_div) → (status, fetched_at)."""
+        rows = self.session.execute(
+            select(
+                DartRawReport.endpoint, DartRawReport.bsns_year, DartRawReport.fs_div, DartRawReport.status, DartRawReport.fetched_at
+            ).where(DartRawReport.corp_code == corp_code)
+        ).all()
+        return {(r.endpoint, r.bsns_year, r.fs_div): (r.status, r.fetched_at) for r in rows}
+
+    def find_by_corp(self, corp_code: str) -> list[DartRawReport]:
+        """corp_code의 원본 응답 전체 (endpoint, bsns_year, fs_div 정렬)."""
+        return list(
+            self.session.scalars(
+                select(DartRawReport)
+                .where(DartRawReport.corp_code == corp_code)
+                .order_by(DartRawReport.endpoint, DartRawReport.bsns_year, DartRawReport.fs_div)
+            )
+        )
+
+    def upsert(self, report: DartRawReport) -> None:
+        """5개 PK 기준 단건 UPSERT. status/payload/fetched_at/stock_code 갱신."""
+        stmt = insert(DartRawReport).values(
+            **{col: getattr(report, col) for col in (*_PK_COLUMNS, *_UPDATE_COLUMNS)}
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=_PK_COLUMNS,
+            set_={col: getattr(stmt.excluded, col) for col in _UPDATE_COLUMNS},
+        )
+        self.session.execute(stmt)
+
+    def count_fetched_since(self, since: datetime) -> int:
+        """since 이후 호출된 응답 수 (일일 API 예산 집계용)."""
+        return self.session.scalar(select(func.count()).select_from(DartRawReport).where(DartRawReport.fetched_at >= since)) or 0

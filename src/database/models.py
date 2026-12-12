@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Date,
@@ -20,6 +21,7 @@ from sqlalchemy import (
     func,
     true,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from src.common.data_adapter import DataSource
@@ -394,6 +396,76 @@ class StockFinancialRatio(Base, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<StockFinancialRatio(ticker_id={self.ticker_id}, stac_yymm={self.stac_yymm}, roe={self.roe})>"
+
+
+_JSON = JSON().with_variant(JSONB(), "postgresql")
+
+
+class DartRawReport(Base):
+    """DART 재무 API 원본 응답 캐시 — (corp_code, endpoint, bsns_year, reprt_code, fs_div)별 1 row.
+
+    status는 DART 응답 코드("000" 정상, "013" 조회 데이터 없음 등). 재호출 시 UPSERT.
+    """
+
+    __tablename__ = "dart_raw_reports"
+
+    corp_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(32), nullable=False)
+    bsns_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    reprt_code: Mapped[str] = mapped_column(String(5), nullable=False)
+    fs_div: Mapped[str] = mapped_column(String(3), nullable=False, comment="CFS/OFS, 해당 없으면 빈 문자열")
+    stock_code: Mapped[str] = mapped_column(String(6), nullable=False)
+    status: Mapped[str] = mapped_column(String(3), nullable=False)
+    payload: Mapped[list[dict]] = mapped_column(_JSON, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        PrimaryKeyConstraint("corp_code", "endpoint", "bsns_year", "reprt_code", "fs_div"),
+        Index("ix_dart_raw_reports_fetched_at", "fetched_at"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<DartRawReport(corp_code={self.corp_code}, endpoint={self.endpoint}, bsns_year={self.bsns_year}, status={self.status})>"
+
+
+class StockAnnualFinancial(Base, TimestampMixin):
+    """DART 원본을 정규화한 연간 재무/주주환원 지표 — (ticker_id, fiscal_year)별 1 row.
+
+    금액 단위 = 원, 결측은 NULL(0과 구분). 동일 키 재호출 시 UPSERT.
+    """
+
+    __tablename__ = "stock_annual_financials"
+
+    ticker_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tickers.id", name="fk_stock_annual_financials_ticker_id"), nullable=False
+    )
+    fiscal_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    stlm_dt: Mapped[date | None] = mapped_column(Date, nullable=True, comment="결산기준일")
+    fs_div: Mapped[str | None] = mapped_column(String(3), nullable=True, comment="CFS/OFS")
+    controlling_net_income: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    controlling_equity: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    total_cash_dividends: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    operating_cf: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    capex: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    buyback_amount: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    treasury_disposal_amount: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    total_borrowings: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    cash_and_short_term: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    net_debt: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    stock_comp_expense: Mapped[Decimal | None] = mapped_column(Numeric(22, 0), nullable=True)
+    eps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    issued_shares: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    treasury_shares: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reported_payout_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_accounts: Mapped[dict] = mapped_column(_JSON, nullable=False)
+    flags: Mapped[list[str]] = mapped_column(_JSON, nullable=False)
+    normalized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (PrimaryKeyConstraint("ticker_id", "fiscal_year"),)
+
+    def __repr__(self) -> str:
+        return f"<StockAnnualFinancial(ticker_id={self.ticker_id}, fiscal_year={self.fiscal_year})>"
 
 
 class StockDailyCandle(Base, TimestampMixin):
