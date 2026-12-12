@@ -31,6 +31,7 @@ class ShareholderScreenerService:
                     company=company, adjusted=adjusted, latest_year=latest_year, metrics=metrics, outcomes=outcomes,
                     classification=classification, reason_text=reason, score=None,
                     flags=self._flags(company, adjust_flags, metric_flags, has_snapshot=snapshot is not None),
+                    market_cap=None if snapshot is None else snapshot.market_cap,
                 )
             )
 

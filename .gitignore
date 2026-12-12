@@ -16,3 +16,5 @@ pgadmin_data/
 
 # OpenDartReader 회사코드 캐시
 docs_cache/
+results*.xlsx
+screening_output/

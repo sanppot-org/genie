@@ -131,6 +131,7 @@ class CompanyResult:
     reason_text: str
     score: float | None
     flags: tuple[str, ...]
+    market_cap: float | None = None
 
 
 @dataclass(frozen=True)
