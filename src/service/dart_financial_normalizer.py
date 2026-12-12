@@ -64,12 +64,13 @@ _NET_INCOME = _Account(
 )
 _EQUITY = _Account(_BS, ("ifrs-full_EquityAttributableToOwnersOfParent",), (r"지배기업.*소유주지분",))
 _OFS_NET_INCOME = _Account(_IS, ("ifrs-full_ProfitLoss",), (r"^당기순이익(\(손실\))?$",))
+_NONCONTROLLING = _Account(_BS, ("ifrs-full_NoncontrollingInterests",), (r"^비지배지분$",))
 _OFS_EQUITY = _Account(_BS, ("ifrs-full_Equity",), (r"^자본총계$",))
 _EPS = _Account(_IS, ("ifrs-full_BasicEarningsLossPerShare",), (r"기본(및희석)?주당(순)?이익",))
 _OPERATING_CF = _Account(_CF, ("ifrs-full_CashFlowsFromUsedInOperatingActivities",), (r"영업활동.*현금흐름",))
 _CAPEX = _Account(_CF, ("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",), (r"유형자산의취득",))
-_BUYBACK = _Account(_CF, ("ifrs-full_PurchaseOfTreasuryShares",), (r"자기주식의?취득",))
-_DISPOSAL = _Account(_CF, (), (r"자기주식의?처분",))  # ID 미확인(spec §18-3) → 이름만
+_BUYBACK = _Account(_CF, ("ifrs-full_PurchaseOfTreasuryShares", "dart_AcquisitionOfTreasuryShares"), (r"자기주식의?취득",))
+_DISPOSAL = _Account(_CF, ("dart_DispositionOfTreasuryShares",), (r"자기주식의?처분",))
 _DIVIDENDS_PAID = _Account(_CF, ("ifrs-full_DividendsPaidClassifiedAsFinancingActivities",), (r"^배당금의지급$",))
 
 # 순차입금 구성(spec §8, 리스부채 제외). 한 행은 한 구성요소에만 쓴다(합산 이중 계상 방지).
@@ -274,6 +275,18 @@ def _sum_group(d: _Draft, name: str, matches: list[_Match]) -> int | None:
 # ── 영역별 정규화 ──────────────────────────────────────────────────────
 
 
+def _equity_minus_nci(d: _Draft, statements: _Statements) -> _Match | None:
+    """지배지분 소계가 없는 연결 BS: 자본총계 − 비지배지분(둘 다 값이 있을 때). 가상 행으로 반환해 출처·플래그를 남긴다."""
+    total, nci = _find(statements, _OFS_EQUITY), _find(statements, _NONCONTROLLING)
+    if total is None or nci is None:
+        return None
+    total_value, nci_value = _amount(total[0]), _amount(nci[0])
+    if total_value is None or nci_value is None:
+        return None
+    d.flag("지배지분=자본총계−비지배지분")
+    return {"thstrm_amount": str(total_value - nci_value)}, f"{total[1]}-{nci[1]}"
+
+
 def _apply_financials(d: _Draft, statements: _Statements, fs_div: str | None) -> None:
     ofs = fs_div == "OFS"
     if ofs:
@@ -287,6 +300,8 @@ def _apply_financials(d: _Draft, statements: _Statements, fs_div: str | None) ->
     )
     for name, account, absolute in singles:
         match = _find(statements, account)
+        if match is None and name == "controlling_equity" and not ofs:
+            match = _equity_minus_nci(d, statements)
         if match is None:
             d.unmatched(name)
         else:
@@ -298,7 +313,7 @@ def _apply_financials(d: _Draft, statements: _Statements, fs_div: str | None) ->
             d.values[name] = 0  # 현금흐름표에 행 자체가 없으면 거래 없음(플래그 없음)
         else:
             row = match[0]
-            if _compact(row.get("thstrm_amount")) == _DASH:  # 자사주 행의 '-' = 거래 없음(0, 플래그 없음)
+            if _compact(row.get("thstrm_amount")) in (_DASH, ""):  # 자사주 행의 '-'·빈 값 = 거래 없음(0, 플래그 없음)
                 d.values[name] = 0
                 d.sources[name] = match[1]
             else:

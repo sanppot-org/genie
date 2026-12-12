@@ -129,6 +129,24 @@ def test_sample_fix_variants():
     assert y.buyback_amount == 0 and y.source_accounts["buyback_amount"] == BUYBACK_ID and "값 없음: buyback_amount" not in y.flags
 
 
+def test_round2_empty_treasury_cf_dart_ids_and_equity_minus_nci():
+    fin = _rows("fnltt_cfs")
+    # CF 자사주 행의 빈 문자열도 0 (플래그 없음), dart_ 접두 ID로도 매칭
+    y = _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, account_id="dart_AcquisitionOfTreasuryShares", account_nm="기타", thstrm_amount=""))
+    assert y.buyback_amount == 0 and y.source_accounts["buyback_amount"] == "dart_AcquisitionOfTreasuryShares" and "값 없음: buyback_amount" not in y.flags
+    disposal = {"sj_div": "CF", "ord": "99", "account_id": "dart_DispositionOfTreasuryShares", "account_nm": "자기주식 거래", "thstrm_amount": "-500", "currency": "KRW"}
+    assert _cfs(fin + [disposal]).treasury_disposal_amount == 500
+    # 지배지분 소계 없는 CFS: 자본총계 − 비지배지분
+    no_sub = [r for r in fin if not (r["sj_div"] == "BS" and ("지배" in r["account_nm"] or "자본총계" in r["account_nm"] or "Equity" in r["account_id"]))]
+    bs = [
+        {"sj_div": "BS", "ord": "98", "account_id": "ifrs_Equity", "account_nm": "자본총계", "thstrm_amount": "1,000", "currency": "KRW"},
+        {"sj_div": "BS", "ord": "99", "account_id": "ifrs_NoncontrollingInterests", "account_nm": "비지배지분", "thstrm_amount": "300", "currency": "KRW"},
+    ]
+    y = _cfs(no_sub + bs)
+    assert y.controlling_equity == 700 and "지배지분=자본총계−비지배지분" in y.flags
+    assert y.source_accounts["controlling_equity"] == "ifrs_Equity-ifrs_NoncontrollingInterests"
+
+
 def test_fallbacks_and_missing_accounts():
     fin = _rows("fnltt_cfs")
     # 배당총액 라벨 미매칭 → 현금흐름표 배당금의지급(abs) + 플래그
@@ -148,7 +166,7 @@ def test_fallbacks_and_missing_accounts():
 
     # 자사주 매입 행 없음 → 0(플래그 없음) / 행은 있는데 값 없음 → NULL
     assert _cfs([r for r in fin if r["account_id"] != BUYBACK_ID]).buyback_amount == 0
-    assert _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, thstrm_amount="")).buyback_amount is None
+    assert _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, thstrm_amount="n/a")).buyback_amount is None
     # '의' 없는 계정명도 매칭 — 놓치면 '행 없음'으로 보고 조용히 0이 된다
     disposal = {"sj_div": "CF", "ord": "99", "account_id": "-표준계정코드 미사용-", "account_nm": "자기주식처분", "thstrm_amount": "-500", "currency": "KRW"}
     nonstandard_buyback = _edit(fin, lambda r: r["account_id"] == BUYBACK_ID, account_id="-표준계정코드 미사용-", account_nm="자기주식취득으로인한현금유출")
