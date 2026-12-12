@@ -124,6 +124,12 @@ def test_fallbacks_and_missing_accounts():
     # 자사주 매입 행 없음 → 0(플래그 없음) / 행은 있는데 값 없음 → NULL
     assert _cfs([r for r in fin if r["account_id"] != BUYBACK_ID]).buyback_amount == 0
     assert _cfs(_edit(fin, lambda r: r["account_id"] == BUYBACK_ID, thstrm_amount="")).buyback_amount is None
+    # '의' 없는 계정명도 매칭 — 놓치면 '행 없음'으로 보고 조용히 0이 된다
+    disposal = {"sj_div": "CF", "ord": "99", "account_id": "-표준계정코드 미사용-", "account_nm": "자기주식처분", "thstrm_amount": "-500", "currency": "KRW"}
+    nonstandard_buyback = _edit(fin, lambda r: r["account_id"] == BUYBACK_ID, account_id="-표준계정코드 미사용-", account_nm="자기주식취득으로인한현금유출")
+    y = _cfs(nonstandard_buyback + [disposal])
+    assert y.treasury_disposal_amount == 500 and y.source_accounts["treasury_disposal_amount"] == "자기주식처분"
+    assert y.buyback_amount == 1_811_775_000_000
 
     # 미매칭 필드 → NULL + 플래그 (0으로 채우지 않음)
     y = _cfs([r for r in fin if "BasicEarnings" not in r["account_id"] and r["account_nm"] != "기본주당이익"])

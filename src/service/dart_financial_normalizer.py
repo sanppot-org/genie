@@ -5,7 +5,8 @@
   재무제표 우선순위(손익 IS→CIS, 재무상태 BS, 현금흐름 CF) → `ord` 오름차순 첫 행. 매칭 출처는 필드별로 기록.
 - 결측은 None + 플래그. 0은 spec이 정한 경우만(배당 보고서 값 `-`, 자사주 행 없음, 차입금 계정 없음).
 - 유출 항목(CAPEX·자사주 매입/처분·배당금 지급)은 회사마다 부호가 달라 절댓값.
-- DART를 호출하지 않는다(원본만 읽음) → 언제든 재실행 가능. 회사마다 독립 session_scope.
+- 재무 데이터는 원본만 읽는다(DART 재무 API 미호출) → 언제든 재실행 가능. 회사마다 독립 session_scope.
+  단 stock_codes를 지정하면 corp_code 매핑에 `client.corp_code_of`를 쓰며, 첫 호출 때 DART corpCode.xml을 내려받을 수 있다.
 """
 
 from collections import defaultdict
@@ -67,8 +68,8 @@ _OFS_EQUITY = _Account(_BS, ("ifrs-full_Equity",), (r"^자본총계$",))
 _EPS = _Account(_IS, ("ifrs-full_BasicEarningsLossPerShare",), (r"기본주당(순)?이익",))
 _OPERATING_CF = _Account(_CF, ("ifrs-full_CashFlowsFromUsedInOperatingActivities",), (r"영업활동.*현금흐름",))
 _CAPEX = _Account(_CF, ("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",), (r"유형자산의취득",))
-_BUYBACK = _Account(_CF, ("ifrs-full_PurchaseOfTreasuryShares",), (r"자기주식의취득",))
-_DISPOSAL = _Account(_CF, (), (r"자기주식의처분",))  # ID 미확인(spec §18-3) → 이름만
+_BUYBACK = _Account(_CF, ("ifrs-full_PurchaseOfTreasuryShares",), (r"자기주식의?취득",))
+_DISPOSAL = _Account(_CF, (), (r"자기주식의?처분",))  # ID 미확인(spec §18-3) → 이름만
 _DIVIDENDS_PAID = _Account(_CF, ("ifrs-full_DividendsPaidClassifiedAsFinancingActivities",), (r"^배당금의지급$",))
 
 # 순차입금 구성(spec §8, 리스부채 제외). 한 행은 한 구성요소에만 쓴다(합산 이중 계상 방지).
@@ -457,14 +458,17 @@ def _normalize_reports(reports: list[DartRawReport]) -> list[NormalizedYear]:
 
 
 class DartFinancialNormalizer:
-    """`dart_raw_reports` → `stock_annual_financials` 재정규화 (DART 미호출)."""
+    """`dart_raw_reports` → `stock_annual_financials` 재정규화 (DART 재무 API 미호출, stock_codes 지정 시 corp_code 매핑만 DART 사용)."""
 
     def __init__(self, database: Database, client: DartFinancialClient) -> None:
         self._database = database
         self._client = client
 
     def normalize(self, stock_codes: list[str] | None = None) -> NormalizeResult:
-        """stock_codes 미지정 시 원본이 있는 회사 전체. 회사마다 독립 session_scope로 커밋."""
+        """stock_codes 미지정 시 원본이 있는 회사 전체(DART 호출 없음). 지정 시 `client.corp_code_of`로 매핑(corpCode.xml 다운로드 가능).
+
+        회사마다 독립 session_scope로 커밋.
+        """
         unmapped = 0
         if stock_codes is None:
             with self._database.session_scope() as session:
