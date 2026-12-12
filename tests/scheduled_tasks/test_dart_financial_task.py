@@ -44,8 +44,8 @@ def _ticker_repo(codes: list[str]) -> MagicMock:
     return repo
 
 
-def _result(stopped: str | None = None) -> CollectResult:
-    return CollectResult(companies=2, skipped_unmapped=0, calls=6, cached_skips=0, saved=6, stopped_reason=stopped)
+def _result(stopped: str | None = None, failed: int = 0) -> CollectResult:
+    return CollectResult(companies=2, skipped_unmapped=0, calls=6, cached_skips=0, saved=6, stopped_reason=stopped, failed=failed)
 
 
 @pytest.mark.parametrize("stopped", [None, "budget"])
@@ -62,8 +62,8 @@ def test_정상_예산소진은_slack_없이_수집한_종목만_정규화한다
     slack.send_status.assert_not_called()
 
 
-@pytest.mark.parametrize("stopped", ["quota", "maintenance"])
-def test_한도초과_점검은_slack_경고(stopped: str) -> None:
+@pytest.mark.parametrize("stopped", ["quota", "maintenance", "errors"])
+def test_한도초과_점검_연속실패_중단은_slack_경고(stopped: str) -> None:
     collector, normalizer, slack = MagicMock(), MagicMock(), MagicMock()
     collector.collect.return_value = _result(stopped)
     normalizer.normalize.return_value = NormalizeResult(0, 0, 0, 0, 0)
@@ -72,6 +72,18 @@ def test_한도초과_점검은_slack_경고(stopped: str) -> None:
 
     slack.send_status.assert_called_once()
     assert stopped in slack.send_status.call_args.args[0]
+
+
+@pytest.mark.parametrize(("collect_failed", "normalize_failed"), [(2, 0), (0, 3)])
+def test_수집_또는_정규화_실패가_있으면_건수와_함께_slack_경고(collect_failed: int, normalize_failed: int) -> None:
+    collector, normalizer, slack = MagicMock(), MagicMock(), MagicMock()
+    collector.collect.return_value = _result(failed=collect_failed)
+    normalizer.normalize.return_value = NormalizeResult(companies=2, years_written=2, failed=normalize_failed)
+
+    _run(collector, normalizer, slack)
+
+    message = slack.send_status.call_args.args[0]
+    assert message.startswith("DART 재무 수집 경고:") and f"수집 실패 {collect_failed}건" in message and f"정규화 실패 {normalize_failed}건" in message
 
 
 def test_인증오류는_slack_알림하고_롤백표시() -> None:

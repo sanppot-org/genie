@@ -482,7 +482,8 @@ def collect_dart_financials_weekly(
     """DART 재무 증분 수집 + 정규화 (주 1회). 최신 사업연도만, 일일 예산 3,000콜.
 
     수집 대상 = 활성 보통주(스팩 제외). 캐시된 키는 건너뛰므로 예산이 모자라도 다음 주에 이어서 채운다.
-    정규화는 이번에 수집 대상이었던 종목만. 인증 오류 등 예외·한도초과·점검 중단만 Slack 알림.
+    정규화는 이번에 수집 대상이었던 종목만. Slack 알림: 인증 오류 등 예외, 한도초과·점검·연속 실패(errors) 중단,
+    수집·정규화 실패 건수 > 0 (예산 소진은 정상 — 알림 없음).
     """
     year = default_as_of_year(datetime.now(KST).date())
     try:
@@ -492,8 +493,10 @@ def collect_dart_financials_weekly(
         collected = collector.collect(stock_codes, [year], daily_budget=_DART_WEEKLY_BUDGET)
         normalized = normalizer.normalize(stock_codes)
         logger.info("DART 재무 수집 완료 year=%d %s | 정규화 %s", year, collected, normalized)
-        if collected.stopped_reason in ("quota", "maintenance"):
+        if collected.stopped_reason in ("quota", "maintenance", "errors"):
             slack_client.send_status(f"DART 재무 수집 중단({collected.stopped_reason}): 다음 실행에서 재개 — {collected}")
+        if collected.failed > 0 or normalized.failed > 0:
+            slack_client.send_status(f"DART 재무 수집 경고: 수집 실패 {collected.failed}건, 정규화 실패 {normalized.failed}건 (다음 실행에서 재시도)")
     except Exception as e:
         mark_rollback_only()
         logger.exception("DART 재무 수집 실패")

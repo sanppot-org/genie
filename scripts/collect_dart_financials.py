@@ -7,7 +7,7 @@
 
 대상 = 활성 KR_STOCK 보통주(우선주·스팩 제외), 최근 영업일 시가총액 내림차순(조회 실패 시 종목코드순).
 캐시(`dart_raw_reports`)된 키는 호출하지 않아 한도 초과·중단 후 재실행하면 이어서 수집한다.
-종료 코드: 한도초과(quota)·점검(maintenance) 중단 또는 실패 호출이 있으면 1, 아니면 0.
+종료 코드: 한도초과(quota)·점검(maintenance)·연속 실패(errors) 중단 또는 실패 호출이 있으면 1, 아니면 0.
 DB 대상은 ENV_PROFILE로 결정된다 — 로컬 docker만 채우려면 `ENV_PROFILE=local` 명시.
 """
 
@@ -82,7 +82,7 @@ def main() -> None:
     normalized: NormalizeResult = container.dart_financial_normalizer().normalize(stock_codes)
     print(normalized)
 
-    failed = (collected is not None and (collected.stopped_reason in ("quota", "maintenance") or collected.failed > 0)) or normalized.failed > 0
+    failed = (collected is not None and (collected.stopped_reason in ("quota", "maintenance", "errors") or collected.failed > 0)) or normalized.failed > 0
     sys.exit(1 if failed else 0)
 
 
