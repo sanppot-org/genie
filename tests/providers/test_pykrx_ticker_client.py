@@ -4,13 +4,14 @@ from collections.abc import Callable
 from datetime import date
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 from tenacity import wait_none
 
 from src.constants import AssetType
 from src.providers.pykrx_daily_candle_client import PykrxDailyCandleClient
 from src.providers.pykrx_fundamental_client import PykrxFundamentalClient
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, KrxAuthError, PykrxTickerClient, PykrxTickerInfo
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, KrxAuthError, MarketCapRow, PykrxTickerClient, PykrxTickerInfo
 
 
 class TestPykrxTickerClient:
@@ -205,3 +206,31 @@ class TestKrxLogin:
             PykrxTickerClient.fetch_all.retry.wait = original_wait  # type: ignore[attr-defined]
 
         assert krx_login.call_count == 3
+
+
+def _df_samsung() -> pd.DataFrame:
+    return pd.DataFrame(
+        {"종가": [51900], "시가총액": [309831714345000], "상장주식수": [5969782550]},
+        index=pd.Index(["005930"], name="티커"),
+    )
+
+
+class TestFetchMarketCap:
+    def test_컬럼을_MarketCapRow로_파싱한다(self, krx_login: MagicMock) -> None:
+        with patch("src.providers.pykrx_ticker_client.stock.get_market_cap", return_value=_df_samsung()) as mocked:
+            rows = PykrxTickerClient().fetch_market_cap(date(2026, 12, 11))
+
+        assert rows[0] == MarketCapRow("005930", 51900.0, 309831714345000.0, 5969782550)
+        mocked.assert_called_once_with("20261211", market="ALL")
+        krx_login.assert_called()
+
+    def test_빈_응답은_재시도_후_EmptyPykrxResponseError(self) -> None:
+        original_wait = PykrxTickerClient.fetch_market_cap.retry.wait  # type: ignore[attr-defined]
+        PykrxTickerClient.fetch_market_cap.retry.wait = wait_none()  # type: ignore[attr-defined]
+        try:
+            with patch("src.providers.pykrx_ticker_client.stock.get_market_cap", return_value=pd.DataFrame()) as mocked:
+                with pytest.raises(EmptyPykrxResponseError):
+                    PykrxTickerClient().fetch_market_cap(date(2026, 12, 12))
+            assert mocked.call_count == 3
+        finally:
+            PykrxTickerClient.fetch_market_cap.retry.wait = original_wait  # type: ignore[attr-defined]

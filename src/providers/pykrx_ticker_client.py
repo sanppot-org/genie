@@ -84,6 +84,16 @@ class PykrxTickerInfo:
         )
 
 
+@dataclass(frozen=True)
+class MarketCapRow:
+    """pykrx 시가총액 조회 1행 (원 단위)."""
+
+    ticker: str
+    close: float
+    market_cap: float
+    listed_shares: int
+
+
 class PykrxTickerClient:
     """pykrx를 통한 한국 주식/ETF 종목 목록 조회 래퍼.
 
@@ -160,6 +170,27 @@ class PykrxTickerClient:
         if not results:
             raise EmptyPykrxResponseError("pykrx returned empty ticker list — possible KRX outage")
         return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=10, min=10, max=60),
+        retry=retry_if_exception_type(EmptyPykrxResponseError),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True,
+    )
+    def fetch_market_cap(self, base_date: date) -> list[MarketCapRow]:
+        """base_date 기준 전 종목 시가총액 조회. 빈 응답(휴장일·장애)은 재시도 후 `EmptyPykrxResponseError`, 로그인 실패는 `KrxAuthError`."""
+        ensure_krx_login()
+        try:
+            df = stock.get_market_cap(_to_yyyymmdd(base_date), market="ALL")
+        except IndexError as e:
+            raise EmptyPykrxResponseError("pykrx market cap response is empty") from e
+        if df is None or df.empty:
+            raise EmptyPykrxResponseError(f"pykrx returned empty market cap for {base_date}")
+        return [
+            MarketCapRow(str(ticker), float(row["종가"]), float(row["시가총액"]), int(row["상장주식수"]))
+            for ticker, row in df.iterrows()
+        ]
 
 
 def _coerce_name(name: object) -> str:

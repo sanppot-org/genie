@@ -14,8 +14,9 @@ from src.collector.price_data_collector import GoogleSheetDataCollector
 from src.common.google_sheet.cell_update import CellUpdate
 from src.common.google_sheet.client import GoogleSheetClient
 from src.common.slack.client import SlackClient
-from src.constants import KST, MIN_ALLOCATED_BALANCE, RESERVED_BALANCE
+from src.constants import KST, MIN_ALLOCATED_BALANCE, RESERVED_BALANCE, AssetType
 from src.container import ApplicationContainer
+from src.database.ticker_repository import TickerRepository
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError
 from src.report.reporter import Reporter
@@ -25,6 +26,8 @@ from src.service.adjusted_candle_sync_service import AdjustedCandleSyncService
 from src.service.buyback_sync_service import BuybackSyncService
 from src.service.cancellation_sync_service import CancellationSyncService
 from src.service.daily_candle_sync_service import DailyCandleSyncService
+from src.service.dart_financial_collector import DartFinancialCollector, default_as_of_year, screening_universe
+from src.service.dart_financial_normalizer import DartFinancialNormalizer
 from src.service.dividend_sync_service import DividendSyncService
 from src.service.financial_ratio_sync_service import FinancialRatioSyncService
 from src.service.fundamental_sync_service import FundamentalSyncService
@@ -462,3 +465,33 @@ def sync_us_stock_daily_candles(
         mark_rollback_only()
         logger.exception("미국 일봉 동기화 실패")
         slack_client.send_status(f"미국 일봉 동기화 실패: {e}")
+
+
+_DART_WEEKLY_BUDGET = 3000
+
+
+@db_scoped
+@inject
+def collect_dart_financials_weekly(
+        collector: DartFinancialCollector = Provide[ApplicationContainer.dart_financial_collector],
+        normalizer: DartFinancialNormalizer = Provide[ApplicationContainer.dart_financial_normalizer],
+        ticker_repository: TickerRepository = Provide[ApplicationContainer.ticker_repository],
+        slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
+) -> None:
+    """DART 재무 증분 수집 + 정규화 (주 1회). 최신 사업연도만, 일일 예산 3,000콜.
+
+    수집 대상 = 활성 보통주(스팩 제외). 캐시된 키는 건너뛰므로 예산이 모자라도 다음 주에 이어서 채운다.
+    정규화는 이번에 수집 대상이었던 종목만. 인증 오류 등 예외·한도초과·점검 중단만 Slack 알림.
+    """
+    year = default_as_of_year(datetime.now(KST).date())
+    try:
+        stock_codes = screening_universe(ticker_repository.find_by_asset_type(AssetType.KR_STOCK))
+        collected = collector.collect(stock_codes, [year], daily_budget=_DART_WEEKLY_BUDGET)
+        normalized = normalizer.normalize(stock_codes)
+        logger.info("DART 재무 수집 완료 year=%d %s | 정규화 %s", year, collected, normalized)
+        if collected.stopped_reason in ("quota", "maintenance"):
+            slack_client.send_status(f"DART 재무 수집 중단({collected.stopped_reason}): 다음 실행에서 재개 — {collected}")
+    except Exception as e:
+        mark_rollback_only()
+        logger.exception("DART 재무 수집 실패")
+        slack_client.send_status(f"DART 재무 수집 실패: {e}")

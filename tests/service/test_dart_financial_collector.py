@@ -103,3 +103,24 @@ def test_latest_year_013_rechecked_after_7_days(db, collector, age_days, expecte
                 stock_code="005930", status=status, payload=[], fetched_at=NOW - timedelta(days=age_days),
             ))
     assert collector.collect(["005930"], [2024], 1000, now=NOW).calls == expected_calls
+
+
+def test_default_as_of_year():
+    from datetime import date
+
+    from src.service.dart_financial_collector import default_as_of_year
+
+    assert default_as_of_year(date(2026, 3, 31)) == 2024
+    assert default_as_of_year(date(2026, 4, 1)) == 2025
+
+
+def test_screening_universe_excludes_preferred_spac_inactive_and_sorts():
+    from src.constants import AssetType
+    from src.database.models import Ticker
+    from src.service.dart_financial_collector import screening_universe
+
+    def t(code, name="종목", active=True, asset=AssetType.KR_STOCK):
+        return Ticker(ticker=code, name=name, asset_type=asset, active=active)
+
+    tickers = [t("005935"), t("005930"), t("000660"), t("123450", "하나제1호스팩"), t("111110", active=False), t("069500", asset=AssetType.KR_ETF)]
+    assert screening_universe(tickers) == ["000660", "005930"]

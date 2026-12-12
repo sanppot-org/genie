@@ -6,7 +6,9 @@
 """
 
 from collections.abc import Iterator
+from datetime import date
 import importlib.util
+import json
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -20,9 +22,11 @@ from app import container
 from src.common.data_adapter import DataSource
 from src.constants import AssetType
 from src.database.database import Database, make_request_session
-from src.database.models import Base, StockDailyCandle, StockFundamental, Ticker
+from src.database.models import Base, DartRawReport, StockAnnualFinancial, StockDailyCandle, StockFundamental, Ticker
+from src.providers.dart_financial_client import ENDPOINT_DIVIDENDS, ENDPOINT_FINANCIALS, ENDPOINT_SHARES, DartResponse
 from src.providers.pykrx_daily_candle_client import PykrxDailyCandleSnapshot
 from src.providers.pykrx_fundamental_client import PykrxFundamentalSnapshot
+from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, MarketCapRow
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -88,3 +92,46 @@ def test_백필_스크립트는_일자별로_커밋한다(
 
     with file_db.SessionLocal() as verify:
         assert verify.query(model).count() == 2, "스크립트 쓰기가 커밋되지 않음"
+
+
+_DART_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "dart"
+
+
+def _samsung_fetch(endpoint: str, corp_code: str, year: int, fs_div: str | None = None) -> DartResponse:
+    name = {ENDPOINT_FINANCIALS: "fnltt_cfs", ENDPOINT_DIVIDENDS: "alot", ENDPOINT_SHARES: "stock"}[endpoint]
+    return DartResponse("000", "", json.loads((_DART_FIXTURES / f"005930_2024_{name}.json").read_text()))
+
+
+def test_DART_재무_수집_스크립트는_원본과_정규화_결과를_커밋한다(file_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    dart = MagicMock()
+    dart.corp_code_of.return_value = "00126380"
+    dart.fetch.side_effect = _samsung_fetch
+    container.dart_financial_client.override(dart)
+    module = _load_script("collect_dart_financials")
+    monkeypatch.setattr(module, "ApplicationContainer", lambda: container)
+    monkeypatch.setattr(sys, "argv", ["collect_dart_financials", "--tickers", "005930", "--years", "10", "--as-of-year", "2025"])
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            module.main()
+    finally:
+        container.dart_financial_client.reset_override()
+
+    assert exit_info.value.code in (0, None)
+    with file_db.SessionLocal() as verify:
+        assert verify.query(DartRawReport).count() == 33  # 2015..2025 11개 연도 x 3 엔드포인트
+        assert verify.query(StockAnnualFinancial).count() == 11
+
+
+def test_시가총액_순서_조회가_실패하면_종목코드순으로_폴백한다(file_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_script("collect_dart_financials")
+    ticker_client = MagicMock()
+    ticker_client.fetch_market_cap.side_effect = EmptyPykrxResponseError("empty")
+    assert module._order_by_market_cap(["005930", "000660"], ticker_client, date(2026, 12, 12)) == ["000660", "005930"]
+    assert ticker_client.fetch_market_cap.call_count == 8  # 오늘 + 7일 전까지
+
+    ticker_client = MagicMock()
+    ticker_client.fetch_market_cap.side_effect = [
+        EmptyPykrxResponseError("holiday"),
+        [MarketCapRow("000660", 1.0, 100.0, 1), MarketCapRow("005930", 1.0, 300.0, 1)],
+    ]
+    assert module._order_by_market_cap(["000660", "005930", "999999"], ticker_client, date(2026, 12, 12)) == ["005930", "000660", "999999"]

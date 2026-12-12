@@ -33,6 +33,7 @@ from src.infinite_buying.service import InfiniteBuyingService
 from src.providers import HantuOverseasCandleClient
 from src.providers.binance_candle_client import BinanceCandleClient
 from src.providers.dart_company_client import DartCompanyClient
+from src.providers.dart_financial_client import DartFinancialClient
 from src.providers.hantu_candle_client import HantuDomesticCandleClient
 from src.providers.kis_company_client import KisCompanyClient
 from src.providers.kis_estimate_client import KisEstimateClient
@@ -53,6 +54,8 @@ from src.service.candle_query_service import CandleQueryService
 from src.service.candle_service import CandleService
 from src.service.correlation_service import CorrelationService
 from src.service.daily_candle_sync_service import DailyCandleSyncService
+from src.service.dart_financial_collector import DartFinancialCollector
+from src.service.dart_financial_normalizer import DartFinancialNormalizer
 from src.service.dividend_service import DividendService
 from src.service.dividend_sync_service import DividendSyncService
 from src.service.financial_ratio_sync_service import FinancialRatioSyncService
@@ -230,6 +233,9 @@ class ApplicationContainer(containers.DeclarativeContainer):
     )
     pykrx_ticker_client = providers.Singleton(PykrxTickerClient)
     dart_company_client = providers.Singleton(DartCompanyClient, opendart_config)
+    dart_financial_client = providers.Singleton(DartFinancialClient, opendart_config)
+    dart_financial_collector = providers.Factory(DartFinancialCollector, database=database, client=dart_financial_client)
+    dart_financial_normalizer = providers.Factory(DartFinancialNormalizer, database=database, client=dart_financial_client)
     kis_company_client = providers.Singleton(KisCompanyClient, hantu_domestic_api)
     ticker_sync_service = providers.Factory(
         TickerSyncService,

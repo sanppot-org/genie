@@ -5,6 +5,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from src.config import AppConfig
 from src.scheduled_tasks.tasks import (
+    collect_dart_financials_weekly,
     readjust_kr_stock_splits,
     report,
     resync_all_adjusted_candles,
@@ -134,6 +135,12 @@ def get_schedules() -> list[ScheduleConfig]:
             trigger=CronTrigger(day_of_week="mon", hour=19, minute=45),
             id="sync_kr_stock_financial_ratios",
             name="한국 주식 재무비율 동기화",
+        ),
+        ScheduleConfig(
+            func=collect_dart_financials_weekly,
+            trigger=CronTrigger(day_of_week="sat", hour=6, minute=0),
+            id="collect_dart_financials_weekly",
+            name="DART 재무 증분 수집·정규화",
         ),
     ])
 

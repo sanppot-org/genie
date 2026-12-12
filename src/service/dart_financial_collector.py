@@ -5,14 +5,15 @@
 - 일일 예산 소진·한도초과·점검은 즉시 중단(저장분 유지). 인증 오류는 전파. 그 외 API 오류는 건너뛰고 다음 실행에서 재시도.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import logging
 
-from src.constants import KST
+from src.constants import KST, AssetType
 from src.database.dart_raw_report_repository import DartRawReportRepository
 from src.database.database import Database
-from src.database.models import DartRawReport
+from src.database.models import DartRawReport, Ticker
 from src.providers.dart_financial_client import (
     DART_MIN_YEAR,
     ENDPOINT_DIVIDENDS,
@@ -25,8 +26,12 @@ from src.providers.dart_financial_client import (
     DartMaintenanceError,
     DartQuotaExceededError,
 )
+from src.service.preferred_stock import is_preferred
 
 logger = logging.getLogger(__name__)
+
+_SPAC_KEYWORD = "스팩"
+_BUSINESS_REPORT_DEADLINE_MONTH = 4  # 사업보고서는 3월 말까지 제출 → 4월 1일부터 직전 연도 보고서가 최신
 
 _STATUS_OK = "000"
 _STATUS_NO_DATA = "013"
@@ -46,6 +51,19 @@ class CollectResult:
     saved: int                # 저장(UPSERT)한 응답 수
     stopped_reason: str | None  # None | "budget" | "quota" | "maintenance"
     failed: int = 0           # DartApiError로 건너뛴 호출 수(미캐시 → 다음 실행 재시도)
+
+
+def default_as_of_year(today: date) -> int:
+    """수집 기준 최신 사업연도: 4월 1일 이후면 `year-1`, 이전이면 `year-2`."""
+    return today.year - 1 if today.month >= _BUSINESS_REPORT_DEADLINE_MONTH else today.year - 2
+
+
+def screening_universe(tickers: Iterable[Ticker]) -> list[str]:
+    """활성 KR_STOCK 보통주(우선주·스팩 제외) 종목코드를 코드순으로 반환."""
+    return sorted(
+        t.ticker for t in tickers
+        if t.active and t.asset_type == AssetType.KR_STOCK and not is_preferred(t.ticker, AssetType.KR_STOCK) and _SPAC_KEYWORD not in t.name
+    )
 
 
 class _StopError(Exception):
