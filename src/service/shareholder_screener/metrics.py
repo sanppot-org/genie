@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 import re
 from statistics import fmean
 
+from src.providers.dart_financial_client import DART_MIN_YEAR
 from src.service.shareholder_screener.config import ScreenerConfig
 from src.service.shareholder_screener.models import (
     METRIC_KEYS,
@@ -203,6 +204,8 @@ def compute_metrics(
 
     # 1~3. N년 지표 (Y−N..Y). 결산월 변경 연도는 CAGR 끝점·감소 비교에서 결측 취급
     start = y - years
+    if start < DART_MIN_YEAR:  # 최신연도 폴백 등으로 창이 DART 제공 범위를 벗어나면 N년 지표가 데이터 부족이 되는 원인을 드러낸다
+        flags.append(f"창 시작 {start} < {DART_MIN_YEAR} (DART 제공 범위 밖)")
     month_changes = _fiscal_month_changes(adjusted, start, y)
     flags += [f"결산월 변경({t})" for t in month_changes]
     flags += [f"연결/별도 전환({t})" for t in _fs_div_switches(adjusted, start, y)]

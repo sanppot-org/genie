@@ -65,6 +65,12 @@ def test_boundaries_inclusive():
     assert cls == "통과"
 
 
+def test_share_count_tolerates_split_adjust_rounding_noise():
+    assert evaluate(co(), m(share_count_change_5y=0.0008), SNAP, CFG)[1] == "통과"
+    _, cls, reason = evaluate(co(), m(share_count_change_5y=0.0011), SNAP, CFG)
+    assert cls == "탈락" and reason == "주식수 +0.1%"
+
+
 def test_data_insufficient_wins_over_fail():
     outcomes, cls, reason = evaluate(co(), m(dps_decline_count=None, roe_avg_5y=0.078), SNAP, CFG)
     assert cls == "데이터 부족" and outcomes["roe_avg_5y_min"].status == "탈락"

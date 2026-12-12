@@ -11,8 +11,33 @@ from src.service.shareholder_screener.models import CRITERIA_ORDER, METRIC_KEYS,
 
 SHEETS = ("통과", "전체", "데이터 부족·플래그", "연도별 원자료")
 
+# 통과 시트 지표 열 이름 (spec §10 지표명). 미국 전용 sbc_to_buyback은 열을 만들지 않는다
+METRIC_HEADERS: dict[str, str] = {
+    "dps_decline_count": "DPS 감소 횟수",
+    "dps_cagr": "DPS CAGR",
+    "net_income_cagr": "지배주주순이익 CAGR",
+    "eps_cagr": "EPS CAGR",
+    "eps_decline_count": "EPS 감소 횟수",
+    "share_count_change_5y": "주식수 변화율(5년)",
+    "float_share_change_5y": "유통주식수 변화율(5년)",
+    "roe_avg_5y": "ROE 평균(5년)",
+    "payout_ratio": "배당성향",
+    "payout_ratio_5y": "배당성향(5년)",
+    "fcf": "FCF",
+    "return_to_fcf_5y": "환원/FCF(5년)",
+    "net_debt_change_5y": "순차입금 변화(5년)",
+    "net_debt_change_to_equity": "순차입금 변화/자본",
+    "shareholder_return_ratio": "주주환원율",
+    "shareholder_return_ratio_5y": "주주환원율(5년)",
+    "shareholder_yield": "주주환원수익률",
+    "per": "PER",
+    "pbr": "PBR",
+    "per_5y_avg": "PER 5년 평균",
+    "per_vs_5y_avg": "PER/5년평균",
+}
+
 _PASS_METRIC_KEYS = tuple(k for k in METRIC_KEYS if k != "sbc_to_buyback")
-_PASS_COLUMNS = ["종목코드", "종목명", "업종", "시가총액", *_PASS_METRIC_KEYS, "종합점수"]
+_PASS_COLUMNS = ["종목코드", "종목명", "업종", "시가총액", *(METRIC_HEADERS[k] for k in _PASS_METRIC_KEYS), "종합점수"]
 _ALL_COLUMNS = ["종목코드", "종목명", "업종", "분류", *(CRITERIA_LABELS[k] for k in CRITERIA_ORDER), "탈락 사유"]
 _FLAG_COLUMNS = ["종목코드", "종목명", "분류", "부족 항목", "플래그"]
 _RAW_COLUMNS = [

@@ -38,6 +38,7 @@ METRIC_LABELS: dict[str, str] = {
 
 NO_RECORDS_REASON = "재무 데이터 없음"
 _MARKET_CAP_MISSING = "시가총액 데이터 없음"
+_SHARE_CHANGE_TOLERANCE = 0.001  # 보정 주식수(원값 ÷ g)는 수정주가 반올림 노이즈(무상증자만 있어도 +8e-6 등)가 섞여 0.1%까지 허용
 
 Check = Callable[[float], bool]
 FailText = Callable[[float], str]
@@ -104,7 +105,7 @@ def _evaluate_criterion(name: str, metrics: MetricSet, snapshot: MarketSnapshot 
             ]
         )
     if name == "share_count_change_5y_max":
-        return _judge("share_count_change_5y", metrics.get("share_count_change_5y"), lambda x: x <= v, lambda x: f"주식수 {x:+.1%}", p)
+        return _judge("share_count_change_5y", metrics.get("share_count_change_5y"), lambda x: x <= v + _SHARE_CHANGE_TOLERANCE, lambda x: f"주식수 {x:+.1%}", p)
     if name == "roe_avg_5y_min":
         return _judge("roe_avg_5y", metrics.get("roe_avg_5y"), lambda x: x >= v, lambda x: f"ROE {x:.1%}", p)
     if name == "return_to_fcf_5y_max":

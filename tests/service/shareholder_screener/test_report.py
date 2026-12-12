@@ -8,9 +8,9 @@ import pytest
 from src.database.database import Database
 from src.providers.pykrx_ticker_client import MarketCapRow
 from src.service.shareholder_screener.config import load_config
-from src.service.shareholder_screener.models import ScreenResult
+from src.service.shareholder_screener.models import METRIC_KEYS, ScreenResult
 from src.service.shareholder_screener.provider import KrDataProvider
-from src.service.shareholder_screener.report import SHEETS, raw_table, summary_lines, write_charts, write_excel
+from src.service.shareholder_screener.report import METRIC_HEADERS, SHEETS, raw_table, summary_lines, write_charts, write_excel
 from src.service.shareholder_screener.service import ShareholderScreenerService
 
 from .test_provider import seed_ticker
@@ -38,7 +38,8 @@ def test_write_excel_has_four_sheets_with_expected_content(result: ScreenResult,
     passed = book["통과"]
     assert list(passed["종목코드"]) == ["A00010", "D00040"]
     assert list(passed["종합점수"]) == sorted(passed["종합점수"], reverse=True)
-    assert passed["시가총액"].iloc[0] == 1e12 and "sbc_to_buyback" not in passed.columns and "roe_avg_5y" in passed.columns
+    assert passed["시가총액"].iloc[0] == 1e12
+    assert list(passed.columns[4:-1]) == [METRIC_HEADERS[k] for k in METRIC_KEYS if k != "sbc_to_buyback"]  # 지표 순서 유지, 한국어 열 이름
     everything = book["전체"].set_index("종목코드")
     assert everything.loc["B00020", "ROE"] == "탈락" and "ROE" in everything.loc["B00020", "탈락 사유"]
     assert list(book["데이터 부족·플래그"]["종목코드"]).count("C00030") == 1

@@ -111,6 +111,12 @@ def test_latest_year_falls_back_with_flag():
     assert m["dps_cagr"].status is OK  # 2014..2024 창으로 계산, 데이터 부족으로 떨어뜨리지 않음
 
 
+def test_window_start_before_dart_min_year_is_flagged():
+    _, m, flags = _run(_span(2015, 2024))  # 2025 결측 → Y=2024, 창 시작 2014 (DART 미제공)
+    assert "창 시작 2014 < 2015 (DART 제공 범위 밖)" in flags and m["dps_cagr"].status is MISSING
+    assert not any(f.startswith("창 시작") for f in _run(_span(2015, 2025))[2])
+
+
 def test_latest_year_skips_row_without_financial_statements():
     # 2025는 배당만 있는 행(fs_div None, `재무제표 없음`) → Y는 재무제표가 있는 2024
     no_fs: dict[str, object] = dict.fromkeys(("fs_div", "controlling_net_income", "controlling_equity", "eps", "operating_cf", "capex", "net_debt"))
