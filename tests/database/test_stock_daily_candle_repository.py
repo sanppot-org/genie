@@ -65,3 +65,19 @@ class TestFindByTickers:
         repo = self._seed(session)
 
         assert repo.find_by_tickers([]) == {}
+
+
+def test_find_last_on_or_before_picks_last_trading_day(session: Session) -> None:
+    repo = StockDailyCandleRepository(session)
+    repo.bulk_upsert([
+        _candle(1, date(2024, 12, 30), 100), _candle(1, date(2024, 12, 27), 90), _candle(1, date(2023, 12, 29), 70),
+        _candle(2, date(2024, 12, 1), 5),
+    ])
+    session.flush()
+
+    result = repo.find_last_on_or_before([1, 2], [date(2024, 12, 31), date(2023, 12, 31)])
+
+    assert result[(1, date(2024, 12, 31))].close == 100  # 12/31 휴장 → 12/30
+    assert result[(1, date(2023, 12, 31))].close == 70
+    assert (2, date(2024, 12, 31)) not in result  # lookback(10일) 밖
+    assert repo.find_last_on_or_before([], [date(2024, 12, 31)]) == {}

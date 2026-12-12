@@ -1,10 +1,11 @@
 """StockDailyCandle Repository."""
 
+from bisect import bisect_right
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, timedelta
 import logging
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -69,6 +70,40 @@ class StockDailyCandleRepository(BaseRepository[StockDailyCandle, int]):
         result: dict[int, list[StockDailyCandle]] = {}
         for row in rows:
             result.setdefault(row.ticker_id, []).append(row)
+        return result
+
+    def find_last_on_or_before(
+            self,
+            ticker_ids: list[int],
+            target_dates: list[date],
+            lookback_days: int = 10,
+    ) -> dict[tuple[int, date], StockDailyCandle]:
+        """(ticker_id, target_date)별 target_date 이전(당일 포함) 마지막 거래일 행. 쿼리 1회.
+
+        고유 target_date마다 `date BETWEEN d-lookback AND d` 범위를 OR로 묶어 전구간 스캔을 피한다.
+        lookback 안에 행이 없는 쌍은 결과에서 빠진다(호출부에서 결측 처리).
+        """
+        dates = sorted(set(target_dates))
+        if not ticker_ids or not dates:
+            return {}
+        window = or_(*(and_(StockDailyCandle.date >= d - timedelta(days=lookback_days), StockDailyCandle.date <= d) for d in dates))
+        rows = (
+            self.session.query(StockDailyCandle)
+            .filter(StockDailyCandle.ticker_id.in_(ticker_ids), window)
+            .order_by(StockDailyCandle.ticker_id.asc(), StockDailyCandle.date.asc())
+            .all()
+        )
+        by_ticker: dict[int, list[StockDailyCandle]] = {}
+        for row in rows:
+            by_ticker.setdefault(row.ticker_id, []).append(row)
+
+        result: dict[tuple[int, date], StockDailyCandle] = {}
+        for tid, candles in by_ticker.items():
+            row_dates = [c.date for c in candles]
+            for d in dates:
+                idx = bisect_right(row_dates, d) - 1
+                if idx >= 0 and row_dates[idx] >= d - timedelta(days=lookback_days):
+                    result[(tid, d)] = candles[idx]
         return result
 
     def find_by_date(self, target_date: date) -> list[StockDailyCandle]:
