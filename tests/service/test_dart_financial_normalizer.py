@@ -95,6 +95,15 @@ def test_dividend_dash_is_zero_and_missing_report_is_none():
     assert y.dps is None and y.total_cash_dividends is None and "배당사항 없음" in y.flags
 
 
+def test_treasury_dash_is_zero_but_issued_dash_is_none():
+    # 주식총수 보고서(000)의 자기주식수 '-' = 보유 없음 → 0, 플래그 없음 (spec §8 배당 '-'=0과 같은 해석)
+    y = _cfs(stock=_edit(_rows("stock"), lambda r: r["se"] == "합계", tesstk_co="-"))
+    assert y.treasury_shares == 0 and "값 없음: treasury_shares" not in y.flags
+    # 발행주식총수는 0일 수 없으므로 '-'는 결측
+    y = _cfs(stock=_edit(_rows("stock"), lambda r: r["se"] == "합계", istc_totqy="-"))
+    assert y.issued_shares is None and "값 없음: issued_shares" in y.flags
+
+
 def test_fallbacks_and_missing_accounts():
     fin = _rows("fnltt_cfs")
     # 배당총액 라벨 미매칭 → 현금흐름표 배당금의지급(abs) + 플래그

@@ -358,8 +358,9 @@ def _apply_shares(d: _Draft, rows: list[_Row] | None) -> None:
         d.unmatched("issued_shares", "treasury_shares")
         return
     se = _compact(row.get("se"))
-    d.put("issued_shares", parse_amount(row.get("istc_totqy")), se)
-    d.put("treasury_shares", parse_amount(row.get("tesstk_co")), se)
+    d.put("issued_shares", parse_amount(row.get("istc_totqy")), se)  # 발행주식총수는 0일 수 없으므로 '-'는 결측
+    treasury = row.get("tesstk_co")
+    d.put("treasury_shares", 0 if _compact(treasury) == _DASH else parse_amount(treasury), se)  # 000 보고서의 '-' = 자기주식 없음
 
 
 def _settlement_date(d: _Draft, *row_groups: list[_Row] | None) -> date | None:
