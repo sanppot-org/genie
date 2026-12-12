@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-12: 구글 시트 금·환율 갱신(`update_data`)이 평일 14:00~14:09 KST마다 실패 + Trades 시트 거래 시각 고정
+
+- **원인**: ① FDR `GC=F`(국제 금)가 NaN을 반환 → `batch_update` JSON 직렬화에서 `ValueError: Out of range float values are not JSON compliant: nan` → **batch 전체 유실**(정상이던 환율·국내 금도 미반영). FDR은 야후 v8 chart 응답의 `null`을 그대로 DataFrame에 넣고(`FinanceDataReader/yahoo/data.py`), yfinance는 `history(keepna=False)`가 NaN 행을 버려 KRW=X는 안전. prod(arm) 로그 12-10·12-11 05:00~05:09 UTC에 매분 10회씩, 토요일(12-12)은 0회. 같은 시각 GC=F 마지막 일봉이 재작성되는 것을 직접 관측(Close·Volume 변경) — 평일 롤오버 중 `null`로 추정(NaN 행 자체는 미관측). ② `TradeRecord.timestamp`가 `Field(default=datetime.now(KST))`라 **모듈 import 시각으로 고정**(2025-10-19 `1a58d58`부터) — Trades 시트의 모든 거래 시각이 앱 시작 시각.
+- **해결**: ① `price_data_collector._finite()`로 세 소스 값이 NaN/inf면 해당 소스를 실패 처리 → 그 셀만 스킵(옛 값·옛 시각 유지), 나머지는 정상 갱신. ② `default_factory=lambda: datetime.now(KST)`.
+- **주의**: ① 롤오버 동안(평일 약 10분) 국제 금 셀은 갱신되지 않는다 — 의도된 동작. ② Trades 시트의 과거 거래 시각은 코드로 복구되지 않음(현재 잔고 0이라 신규 피해 없음). ③ FDR을 다른 곳에서 쓸 때도 마지막 행 NaN 가능성을 염두에 둘 것.
+
 ## 2026-12-12: 종목 동기화 KIS 업종 백필이 매일 1,273회 헛호출 → 수동 실행 시 EGW00201(초당 거래건수 초과)
 
 - **원인**: `TickerSyncService.sync_pykrx`가 "둘 다 존재" 분기에서 `sector_large_code IS NULL`이면 매번 KIS `search_stock_info`를 호출. KIS가 섹터를 비워 주는 종목은 영원히 NULL이라 **active KR_STOCK 2,770개 중 1,273개를 매일 재호출**(해당 row `updated_at`이 2026-05-21에 정체 = 실제 변경 0). 루프에 호출 간격이 없고 `KisCompanyClient`는 EGW00201을 `except Exception → None`으로 삼켜 재시도도 없었다. 2026-12-11 19:38~39 수동 `POST /api/tickers/sync/kr-stock`에서 2건(413630·053300) 발생, 16:42 예약 실행은 무오류. 매매 영향 없음.

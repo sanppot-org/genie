@@ -3,6 +3,7 @@
 KIS 점검 등 외부 소스 장애 시에도 크래시하지 않고 성공한 소스만 시트에 갱신하는지 검증.
 """
 from datetime import datetime
+import math
 from unittest.mock import Mock
 
 import pandas as pd
@@ -80,3 +81,19 @@ class TestCollectPrice:
         hantu.get_stock_price.assert_not_called()
         rows = {u.row for u in sheet.batch_update.call_args[0][0]}
         assert rows == {USD_KRW_PRICE_ROW, INTERNATIONAL_GOLD_PRICE_ROW}
+
+    def test_nan_close_skips_only_that_cell(self, mocker):
+        """FDR(GC=F)이 마지막 Close를 NaN으로 주면(야후 일봉 롤오버, 평일 14:00 KST) 국제 금만 스킵.
+
+        NaN이 시트로 넘어가면 JSON 직렬화가 실패해 batch 전체(환율·국내 금 포함)가 날아간다.
+        """
+        collector, hantu, sheet = self._make()
+        mocker.patch("src.collector.price_data_collector.fetch_yfinance", return_value=_close_df(1300.0))
+        mocker.patch("src.collector.price_data_collector.fetch_finance_data_reader", return_value=_close_df(float("nan")))
+        hantu.get_stock_price.return_value.output.stck_prpr = "500000"
+
+        collector.collect_price(now=MARKET_OPEN)
+
+        updates = sheet.batch_update.call_args[0][0]
+        assert {u.row for u in updates} == {USD_KRW_PRICE_ROW, DOMESTIC_GOLD_PRICE_ROW}
+        assert all(not (isinstance(u.value, float) and math.isnan(u.value)) for u in updates)

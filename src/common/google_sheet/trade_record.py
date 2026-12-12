@@ -23,7 +23,7 @@ class TradeRecord(BaseModel):
         executed_amount: 체결된 금액
     """
 
-    timestamp: datetime = Field(default=datetime.now(KST))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(KST))
     strategy_name: str
     order_type: OrderDirection
     ticker: str

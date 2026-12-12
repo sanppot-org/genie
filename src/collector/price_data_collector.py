@@ -1,5 +1,6 @@
 from datetime import datetime, time
 import logging
+import math
 
 from src.collector.data_fetcher import fetch_finance_data_reader, fetch_yfinance
 from src.common.google_sheet.cell_update import CellUpdate
@@ -42,10 +43,10 @@ class GoogleSheetDataCollector:
 
         # 블록 A: 환율(yfinance). 성공 시 국제 금(FDR × 환율)을 파생 — 국제 금은 환율에 의존.
         try:
-            usd_krw = float(fetch_yfinance('KRW=X')['Close'].iloc[-1])
+            usd_krw = _finite(float(fetch_yfinance('KRW=X')['Close'].iloc[-1]))
             updates += [CellUpdate.data(row=USD_KRW_PRICE_ROW, value=usd_krw), CellUpdate.now(row=USD_KRW_PRICE_ROW)]
             try:
-                international_gold_price = float(fetch_finance_data_reader('GC=F')['Close'].iloc[-1] / 31.1 * usd_krw)
+                international_gold_price = _finite(float(fetch_finance_data_reader('GC=F')['Close'].iloc[-1] / 31.1 * usd_krw))
                 updates += [CellUpdate.data(row=INTERNATIONAL_GOLD_PRICE_ROW, value=international_gold_price), CellUpdate.now(row=INTERNATIONAL_GOLD_PRICE_ROW)]
             except Exception as e:  # noqa: BLE001 — best-effort 시트 갱신, 다른 소스는 계속돼야 함
                 logger.warning("국제 금 시세 수집 실패, 건너뜀: %s", e)
@@ -55,13 +56,25 @@ class GoogleSheetDataCollector:
         # 블록 B: 국내 금(KIS) — 독립, 장중만. 점검 시 HantuConnectionError/HTTP 오류 등.
         if _is_krx_gold_session(now):
             try:
-                domestic_gold_price = float(self.hantu_api.get_stock_price(GOLD_TICKER_CODE).output.stck_prpr)
+                domestic_gold_price = _finite(float(self.hantu_api.get_stock_price(GOLD_TICKER_CODE).output.stck_prpr))
                 updates += [CellUpdate.data(row=DOMESTIC_GOLD_PRICE_ROW, value=domestic_gold_price), CellUpdate.now(row=DOMESTIC_GOLD_PRICE_ROW)]
             except Exception as e:  # noqa: BLE001 — best-effort 시트 갱신, 다른 소스는 계속돼야 함
                 logger.warning("국내 금 시세(KIS) 수집 실패, 건너뜀: %s", e)
 
         if updates:
             self.google_sheet_client.batch_update(updates)
+
+
+def _finite(value: float) -> float:
+    """NaN/inf면 ValueError — 해당 소스를 실패로 처리해 그 셀만 스킵하게 한다.
+
+    FDR은 야후 응답의 null을 NaN으로 그대로 넘긴다(yfinance는 NaN 행을 버림). 야후 GC=F 일봉이
+    평일 05:00 UTC(14:00 KST) 롤오버 동안 null을 주면 NaN이 batch에 섞여 JSON 직렬화가 실패하고
+    batch 전체(다른 소스 셀 포함)가 유실된다.
+    """
+    if not math.isfinite(value):
+        raise ValueError(f"유효하지 않은 시세 값: {value}")
+    return value
 
 
 def _is_krx_gold_session(now: datetime) -> bool:
