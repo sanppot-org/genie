@@ -126,7 +126,10 @@ class DartFinancialClient:
             raise _RetryableDartError(f"DART 네트워크 오류 endpoint={endpoint}: {type(e).__name__}") from None
         if resp.status_code >= 500:
             raise _RetryableDartError(f"DART HTTP {resp.status_code} endpoint={endpoint}")
-        body = resp.json()
+        try:
+            body = resp.json()
+        except ValueError:  # requests.JSONDecodeError 포함(RequestException 하위이기도 함). 재시도 안 함.
+            raise DartApiError(f"DART 응답이 JSON이 아님 ({endpoint}) http={resp.status_code}") from None
         status = str(body.get("status", ""))
         message = str(body.get("message", ""))
         if status in (_STATUS_OK, _STATUS_NO_DATA):

@@ -94,3 +94,14 @@ def test_api_key_never_leaks_into_logs_or_exception(fake_get, caplog):
     assert fake_get.call_count == 3
     assert "TESTKEY123" not in str(exc_info.value) and "TESTKEY123" not in repr(exc_info.value.__cause__)
     assert caplog.records and all("TESTKEY123" not in r.getMessage() for r in caplog.records)
+
+
+def test_non_json_body_raises_plain_dart_api_error_without_retry(client, fake_get):
+    bad = _json({})
+    bad.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value: crtfc_key=TESTKEY123", "<html>", 0)
+    fake_get.return_value = bad
+    with pytest.raises(DartApiError) as exc_info:
+        client.fetch(ENDPOINT_SHARES, "00126380", 2024)
+    assert type(exc_info.value) is DartApiError
+    assert "TESTKEY123" not in str(exc_info.value) and exc_info.value.__cause__ is None
+    assert fake_get.call_count == 1
