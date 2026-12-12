@@ -1,3 +1,4 @@
+import traceback
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,6 +95,22 @@ def test_api_key_never_leaks_into_logs_or_exception(fake_get, caplog):
     assert fake_get.call_count == 3
     assert "TESTKEY123" not in str(exc_info.value) and "TESTKEY123" not in repr(exc_info.value.__cause__)
     assert caplog.records and all("TESTKEY123" not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("cause", [
+    requests.ConnectionError("HTTPSConnectionPool: url: /api/corpCode.xml?crtfc_key=TESTKEY123"),
+    ValueError("crtfc_key=TESTKEY123"),  # 생성 단계 ValueError는 매핑 실패(None)가 아니라 다운로드 실패
+])
+def test_corp_code_download_error_never_leaks_api_key(caplog, cause):
+    c = DartFinancialClient(OpenDartConfig(DART_API_KEY="TESTKEY123"))
+    with patch("src.providers.dart_financial_client.OpenDartReader", side_effect=cause), caplog.at_level("DEBUG"), \
+            pytest.raises(DartApiError) as exc_info:
+        c.corp_code_of("005930")
+    exc = exc_info.value
+    assert str(exc) == f"corpCode.xml 다운로드 실패: {type(cause).__name__}"
+    assert exc.__cause__ is None and exc.__context__ is None
+    assert "TESTKEY123" not in "".join(traceback.format_exception(exc))
+    assert all("TESTKEY123" not in r.getMessage() for r in caplog.records)
 
 
 def test_non_json_body_raises_plain_dart_api_error_without_retry(client, fake_get):

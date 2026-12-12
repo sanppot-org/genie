@@ -81,13 +81,24 @@ class DartFinancialClient:
         self._lock = threading.Lock()
 
     def corp_code_of(self, stock_code: str) -> str | None:
-        """종목코드 → DART corp_code. 매핑 실패는 None."""
-        if self._reader is None:
-            self._reader = OpenDartReader(self._api_key)
+        """종목코드 → DART corp_code. 매핑 실패는 None, corpCode.xml 다운로드(첫 호출)·조회 실패는 DartApiError.
+
+        OpenDartReader는 `requests.get(..., params={'crtfc_key': ...})`로 corpCode.xml을 받으므로 requests 오류 메시지엔
+        키가 든 URL이 있다. 원 메시지는 버리고 예외 타입명만 남기며, except 밖에서 던져 `__context__`에도 원 예외를 남기지 않는다.
+        """
+        failure: str | None = None
         try:
-            code = self._reader.find_corp_code(stock_code)
-        except ValueError:
-            return None
+            if self._reader is None:
+                self._reader = OpenDartReader(self._api_key)
+            reader = self._reader
+            try:
+                code = reader.find_corp_code(stock_code)
+            except ValueError:
+                return None
+        except Exception as e:  # requests.RequestException 포함 — 어떤 예외든 메시지를 남기지 않는다
+            failure = type(e).__name__
+        if failure is not None:
+            raise DartApiError(f"corpCode.xml 다운로드 실패: {failure}") from None
         return str(code) if code else None
 
     def fetch(
