@@ -9,6 +9,8 @@ _SNAP_TOLERANCE = 0.01
 
 def _snap_ratio(r: float) -> float:
     """수정주가 노이즈로 어긋난 분할·병합 비율을 1/n 또는 n으로 맞춘다(허용오차 1%)."""
+    if r <= 0:
+        return r
     if r < 1:
         n = round(1 / r)
         return 1 / n if n >= 2 and abs(r * n - 1) <= _SNAP_TOLERANCE else r

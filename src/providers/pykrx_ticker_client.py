@@ -12,6 +12,7 @@ from tenacity import (
     before_sleep_log,
     retry,
     retry_if_exception_type,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_exponential,
 )
@@ -35,6 +36,10 @@ class EmptyPykrxResponseError(RuntimeError):
     """pykrx 응답이 비어있을 때 발생. base_date=None이면 pykrx가 인접 영업일로 폴백하므로,
     빈 응답은 휴장일이 아닌 외부 장애(KRX 서버/인증/네트워크)로 간주한다.
     """
+
+
+class HolidayMarketCapError(EmptyPykrxResponseError):
+    """휴장일의 전부 0인 시가총액 응답. 재시도해도 같으므로 재시도하지 않고 호출자가 하루 소급한다."""
 
 
 class KrxAuthError(RuntimeError):
@@ -174,7 +179,7 @@ class PykrxTickerClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=10, min=10, max=60),
-        retry=retry_if_exception_type(EmptyPykrxResponseError),
+        retry=retry_if_exception_type(EmptyPykrxResponseError) & retry_if_not_exception_type(HolidayMarketCapError),
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
@@ -188,7 +193,7 @@ class PykrxTickerClient:
         if df is None or df.empty:
             raise EmptyPykrxResponseError(f"pykrx returned empty market cap for {base_date}")
         if float(df["시가총액"].sum()) == 0:  # 주말·휴장일은 비어 있지 않고 전부 0인 프레임을 돌려준다
-            raise EmptyPykrxResponseError(f"pykrx returned all-zero market cap for {base_date} (holiday)")
+            raise HolidayMarketCapError(f"pykrx returned all-zero market cap for {base_date} (holiday)")
         return [
             MarketCapRow(str(ticker), float(row["종가"]), float(row["시가총액"]), int(row["상장주식수"]))
             for ticker, row in df.iterrows()

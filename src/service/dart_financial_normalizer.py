@@ -337,9 +337,9 @@ def _apply_dividends(d: _Draft, rows: list[_Row] | None, statements: _Statements
         return
 
     dps_rows = [row for row in rows if _compact(row.get("se")) == "주당현금배당금(원)"]
-    dps = next((row for row in dps_rows if _compact(row.get("stock_knd")) in ("보통주", "보통주식")), None) or next(
-        (row for row in dps_rows if _compact(row.get("stock_knd")) in (_DASH, "")), None
-    )
+    dps = next((row for row in dps_rows if _compact(row.get("stock_knd")) in ("보통주", "보통주식")), None)
+    if dps is None:
+        dps = next((row for row in dps_rows if _compact(row.get("stock_knd")) in (_DASH, "")), None)
     if dps is None:
         d.unmatched("dps")
     else:

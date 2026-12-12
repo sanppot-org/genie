@@ -226,14 +226,10 @@ class TestFetchMarketCap:
 
     def test_전부_0인_휴장일_응답은_EmptyPykrxResponseError(self) -> None:
         zeros = pd.DataFrame({"종가": [0], "시가총액": [0], "상장주식수": [5969782550]}, index=pd.Index(["005930"], name="티커"))
-        original_wait = PykrxTickerClient.fetch_market_cap.retry.wait  # type: ignore[attr-defined]
-        PykrxTickerClient.fetch_market_cap.retry.wait = wait_none()  # type: ignore[attr-defined]
-        try:
-            with patch("src.providers.pykrx_ticker_client.stock.get_market_cap", return_value=zeros):
-                with pytest.raises(EmptyPykrxResponseError):
-                    PykrxTickerClient().fetch_market_cap(date(2026, 12, 12))
-        finally:
-            PykrxTickerClient.fetch_market_cap.retry.wait = original_wait  # type: ignore[attr-defined]
+        with patch("src.providers.pykrx_ticker_client.stock.get_market_cap", return_value=zeros) as mocked:
+            with pytest.raises(EmptyPykrxResponseError):
+                PykrxTickerClient().fetch_market_cap(date(2026, 12, 12))
+        assert mocked.call_count == 1  # 휴장일 응답은 재시도하지 않는다
 
     def test_빈_응답은_재시도_후_EmptyPykrxResponseError(self) -> None:
         original_wait = PykrxTickerClient.fetch_market_cap.retry.wait  # type: ignore[attr-defined]
