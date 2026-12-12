@@ -1,6 +1,5 @@
 from datetime import datetime
 import logging
-import time
 
 from src.common.order_direction import OrderDirection
 from src.hantu.base_api import HantuBaseAPI
@@ -103,9 +102,9 @@ class HantuOverseasAPI(HantuBaseAPI):
         # 호출
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        response_body = overseas_balance.ResponseBody.model_validate(res.json())
+        response_body = overseas_balance.ResponseBody.model_validate(data)
 
         # 현재 페이지 데이터 누적
         accumulated_output1.extend(response_body.output1)
@@ -114,8 +113,6 @@ class HantuOverseasAPI(HantuBaseAPI):
         response_tr_cont = res.headers.get("tr_cont", "")
 
         if response_tr_cont in ["M", "F"]:  # 다음 페이지 존재
-            # API 호출 간격 (과부하 방지)
-            time.sleep(0.1)
             # 재귀 호출로 다음 페이지 가져오기
             return self._get_balance_recursive(
                 exchange_code=exchange_code,
@@ -200,12 +197,11 @@ class HantuOverseasAPI(HantuBaseAPI):
         )
 
         res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
-        self._validate_response(res)
-        body = overseas_execution.ResponseBody.model_validate(res.json())
+        data = self._validate_response(res)
+        body = overseas_execution.ResponseBody.model_validate(data)
         accumulated.extend(body.output)
 
         if res.headers.get("tr_cont", "") in ["M", "F"]:
-            time.sleep(0.1)
             return self._inquire_ccnl_recursive(
                 start_date=start_date, end_date=end_date, exchange_code=exchange_code,
                 sell_buy_dvsn=sell_buy_dvsn, ccld_dvsn=ccld_dvsn, symbol=symbol,
@@ -247,9 +243,9 @@ class HantuOverseasAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=headers, params=params)
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return OverseasCurrentPriceResponse.model_validate(res.json())
+        return OverseasCurrentPriceResponse.model_validate(data)
 
     def get_daily_candles(
             self,
@@ -302,9 +298,9 @@ class HantuOverseasAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=headers, params=params)
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return OverseasDailyCandleResponse.model_validate(res.json())
+        return OverseasDailyCandleResponse.model_validate(data)
 
     def get_minute_candles(
             self,
@@ -401,9 +397,9 @@ class HantuOverseasAPI(HantuBaseAPI):
 
         res = self._request("get", url, headers=headers, params=params)
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        response_body = res.json()
+        response_body = data
 
         # 첫 번째 호출에서만 output1 메타데이터 저장
         if output1_metadata is None and "output1" in response_body:
@@ -466,9 +462,6 @@ class HantuOverseasAPI(HantuBaseAPI):
 
         # 목표 개수에 도달하지 않았으면 end_time으로 과거 데이터 조회 시도
         logger.debug(f"Fetching older data with end_time: {next_end_time}, accumulated: {len(accumulated_output2)}, target: {target_count}")
-
-        # API 호출 간격 (과부하 방지)
-        time.sleep(0.1)
 
         # 재귀 호출로 과거 데이터 가져오기
         return self._get_minute_candles_recursive(
@@ -691,9 +684,9 @@ class HantuOverseasAPI(HantuBaseAPI):
         # 호출
         res = self._request("post", url, headers=header.model_dump(by_alias=True), data=body.model_dump_json())
 
-        self._validate_response(res)
+        data = self._validate_response(res)
 
-        return overseas_order.ResponseBody.model_validate(res.json())
+        return overseas_order.ResponseBody.model_validate(data)
 
     # TR_ID 매핑 (계좌 타입, 거래소, 주문 방향) -> TR_ID
     ORDER_TR_ID_MAP = {

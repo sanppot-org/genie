@@ -17,7 +17,7 @@ from tenacity import (
 )
 
 from src.hantu.domestic_api import HantuDomesticAPI
-from src.providers.kis_income_statement_client import _RATE_LIMIT_CODE, KisRateLimitError
+from src.hantu.exceptions import KisRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +62,9 @@ class KisCompanyClient:
         """
         try:
             response = self._api.search_stock_info(ticker)
-        except requests.RequestException:
+        except (requests.RequestException, KisRateLimitError):
             raise
         except Exception as e:
-            if _RATE_LIMIT_CODE in str(e):
-                raise KisRateLimitError(str(e)) from e
             logger.warning("KIS search_stock_info 실패 (ticker=%s): %s", ticker, e)
             return None
 

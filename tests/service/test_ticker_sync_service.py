@@ -308,7 +308,7 @@ def test_sync_records_kis_check_and_skips_recall_until_recheck_interval(test_ses
     kis_client = MagicMock(spec=KisCompanyClient)
     kis_client.fetch_industry_info.return_value = None  # 응답은 왔으나 섹터 없음
     pykrx_results = [PykrxTickerInfo(ticker="413630", name="빈섹터", asset_type=AssetType.KR_STOCK)]
-    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client, throttle_sec=0)
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client)
     day1 = datetime(2026, 12, 11, 7, 42, tzinfo=UTC)
 
     with patch.object(PykrxTickerClient, "fetch_all", return_value=pykrx_results):
@@ -338,7 +338,7 @@ def test_sync_limits_kis_calls_per_run_prioritizing_new_then_unchecked_then_olde
     kis_client = MagicMock(spec=KisCompanyClient)
     kis_client.fetch_industry_info.side_effect = fetch
     pykrx_results = [PykrxTickerInfo(ticker=code, name=code, asset_type=AssetType.KR_STOCK) for code in ("OLD", "OLDER", "NEVER", "NEW")]
-    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client, max_kis_calls=3, throttle_sec=0)
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), kis_client, max_kis_calls=3)
 
     with patch.object(PykrxTickerClient, "fetch_all", return_value=pykrx_results):
         service.sync_pykrx(now=now)

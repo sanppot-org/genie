@@ -21,6 +21,7 @@ from tenacity import (
 )
 
 from src.hantu.domestic_api import HantuDomesticAPI
+from src.hantu.exceptions import KisRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +33,6 @@ PERIOD_QUARTER = "QUARTER"
 
 # period_type → KIS FID_DIV_CLS_CODE
 _DIV_CLS = {PERIOD_ANNUAL: "0", PERIOD_QUARTER: "1"}
-
-# KIS 초당 거래건수 초과(rate limit) 코드 — 일시적이므로 재시도 대상.
-_RATE_LIMIT_CODE = "EGW00201"
-
-
-class KisRateLimitError(Exception):
-    """KIS 초당 거래건수 초과(EGW00201). 일시적 → 재시도."""
-
 
 @dataclass(frozen=True)
 class IncomeStatementRow:
@@ -93,14 +86,7 @@ class KisIncomeStatementClient:
         - stac_yymm 없는 행은 skip
         """
         div = _DIV_CLS[period_type]
-        try:
-            response = self._api.income_statement(ticker, div)
-        except requests.RequestException:
-            raise
-        except Exception as e:
-            if _RATE_LIMIT_CODE in str(e):
-                raise KisRateLimitError(str(e)) from e
-            raise
+        response = self._api.income_statement(ticker, div)
 
         rows: list[IncomeStatementRow] = []
         for out in response.output:

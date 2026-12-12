@@ -13,6 +13,22 @@ from src.database.candle_repositories import CandleDailyRepository, CandleMinute
 from src.database.database import Database, make_request_session
 from src.database.models import Base, Ticker
 from src.database.ticker_repository import TickerRepository
+from src.hantu.base_api import HantuBaseAPI
+
+
+class _NoopRateLimiter:
+    def __init__(self, per_second: float) -> None:
+        pass
+
+    def acquire(self) -> None:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _no_kis_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KIS 공용 속도 제한기를 테스트에서 끈다(모의계좌 1건/초 대기로 느려짐). 제한기 자체는 test_rate_limiter.py가 검증."""
+    monkeypatch.setattr(HantuBaseAPI, "_rate_limiters", {})
+    monkeypatch.setattr("src.hantu.base_api.RateLimiter", _NoopRateLimiter)
 
 
 @pytest.fixture

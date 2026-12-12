@@ -1,5 +1,12 @@
 의사결정 기록
 
+## 2026-12-12: KIS 공용 속도 제한기·공유 Session (호출 효율 개선 2차)
+
+- **속도 제한**: 모든 KIS 호출(토큰 발급·주문 포함)은 `HantuBaseAPI._request`에서 **앱키별 공유 `RateLimiter`**를 거친다. 국내/해외 인스턴스는 같은 앱키라 한도를 나눠 쓴다. 버스트 없는 균등 간격(KIS 초 집계 방식 미상). 기본값 **실전 15건/초**(커뮤니티 기준 약 20건/초 대비 여유), **모의 1건/초**(자료마다 1~5건) — 공식 수치 미확인, `KIS_RATE_LIMIT_PER_SEC`/`V_KIS_RATE_LIMIT_PER_SEC`로 조정. 서비스·API 클래스에 KIS용 sleep을 새로 넣지 않는다.
+- **EGW00201**: `_validate_response`가 `KisRateLimitError`(`src/hantu/exceptions.py`, RequestException 하위 아님 — 주문 경로 except 동작 불변)로 구분. provider의 tenacity 재시도는 안전망으로 유지.
+- **Session**: 프로세스 공유 `requests.Session` 1개, 자동 재시도 어댑터 없음(주문 POST 중복 방지).
+- **보류**: 프로세스 간 공유(파일 락/Redis) — 백필 스크립트는 별도 프로세스라 제한기도 따로다. 서버 sync와 겹쳐 돌릴 땐 `KIS_RATE_LIMIT_PER_SEC`를 낮춰 실행한다.
+
 ## 2026-12-12: 종목 동기화 KIS 업종 백필 정책 (재확인 30일·실행당 200건)
 
 - **재확인 주기**: KR_STOCK 중 `sector_large_code`가 NULL인 row는 `kis_checked_at`이 없거나 **30일** 지난 경우에만 KIS 재조회. 응답이 오면 섹터가 비어도 시각을 기록하고, 예외(재시도 소진)면 기록하지 않는다. 7일 대안은 하루 약 180회라 기각, 신규 상장 섹터 지연(최대 30일)은 감수.

@@ -2,15 +2,16 @@ import logging
 import os
 from pathlib import Path
 import threading
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 import requests
 from requests import Response
 
 from src.config import HantuConfig
-from src.hantu.exceptions import HantuConnectionError
+from src.hantu.exceptions import RATE_LIMIT_CODE, HantuConnectionError, KisRateLimitError
 from src.hantu.model import access_token
 from src.hantu.model.domestic.account_type import AccountType
+from src.hantu.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,8 @@ class HantuBaseAPI:
     # 프로세스 전체가 공유하는 HTTP 세션 — 요청마다의 TCP·TLS 연결 수립을 없앤다(urllib3 연결 풀은 스레드 안전,
     # KIS는 쿠키를 쓰지 않음). 자동 재시도 어댑터는 두지 않는다(주문 POST 중복 전송 방지).
     _session: ClassVar[requests.Session] = requests.Session()
+    # 앱키별 공유 속도 제한기 — KIS 한도는 앱키 단위라 국내/해외 인스턴스(같은 앱키)가 한도를 나눠 쓴다.
+    _rate_limiters: ClassVar[dict[str, RateLimiter]] = {}
 
     def __init__(self, config: HantuConfig, account_type: AccountType = AccountType.REAL) -> None:
         self.config = config
@@ -45,6 +48,7 @@ class HantuBaseAPI:
             self.app_secret = config.app_secret
             self.url_base = config.url_base
             self.token_path = config.token_path
+            rate_limit_per_sec = config.rate_limit_per_sec
         else:  # AccountType.VIRTUAL
             self.cano = config.v_cano
             self.acnt_prdt_cd = config.v_acnt_prdt_cd
@@ -52,15 +56,19 @@ class HantuBaseAPI:
             self.app_secret = config.v_app_secret
             self.url_base = config.v_url_base
             self.token_path = config.v_token_path
+            rate_limit_per_sec = config.v_rate_limit_per_sec
+        self._rate_limiter = self._rate_limiters.setdefault(self.app_key, RateLimiter(rate_limit_per_sec))
 
     def _request(self, method: str, url: str, **kwargs: object) -> Response:
         """KIS API 공통 HTTP 요청 헬퍼.
 
+        모든 KIS 호출(토큰 발급·주문 포함)이 앱키별 공유 속도 제한기를 거친다.
         연결 레벨 실패(ConnectionError/Timeout)를 HantuConnectionError로 번역해 re-raise한다.
         번역만 할 뿐 삼키지 않으므로, 매매 주문 등 호출부는 여전히 실패로 표면화된다.
         기본 timeout을 강제해 점검 중 half-open 커넥션에서 소켓이 무한 대기하는 것을 막는다.
         """
         kwargs.setdefault("timeout", (5, 30))  # (connect 5s, read 30s)
+        self._rate_limiter.acquire()
         try:
             return cast(Response, getattr(self._session, method.lower())(url, **kwargs))
         except (requests.ConnectionError, requests.Timeout) as e:
@@ -117,7 +125,21 @@ class HantuBaseAPI:
         os.replace(tmp_file, token_file)
 
     @staticmethod
-    def _validate_response(res: Response) -> None:
-        if not res or res.status_code != 200 or res.json()["rt_cd"] != "0":
-            logger.error(f"Error Code : {res.status_code} | {res.text}")
-            raise Exception(f"Error: {res.text}")
+    def _validate_response(res: Response) -> dict[str, Any]:
+        """HTTP 200 + rt_cd "0"이면 파싱한 본문을 반환, 아니면 예외.
+
+        초당 거래건수 초과(msg_cd EGW00201)는 재시도 대상인 `KisRateLimitError`, 그 외는 `Exception`.
+        """
+        try:
+            body = res.json()
+        except ValueError:
+            if res.status_code == 200:
+                raise  # 200인데 JSON이 아니면 기존처럼 requests.JSONDecodeError(RequestException 계열 → provider 재시도)
+            body = None
+        if res.status_code == 200 and isinstance(body, dict) and body.get("rt_cd") == "0":
+            return body
+        if isinstance(body, dict) and body.get("msg_cd") == RATE_LIMIT_CODE:
+            logger.warning("KIS 초당 거래건수 초과: %s", res.text)
+            raise KisRateLimitError(f"Error: {res.text}")
+        logger.error(f"Error Code : {res.status_code} | {res.text}")
+        raise Exception(f"Error: {res.text}")

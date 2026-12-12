@@ -7,7 +7,7 @@ import requests
 
 from src.config import HantuConfig
 from src.hantu.domestic_api import HantuDomesticAPI
-from src.hantu.exceptions import HantuConnectionError
+from src.hantu.exceptions import HantuConnectionError, KisRateLimitError
 from src.hantu.model.domestic.account_type import AccountType
 
 
@@ -44,3 +44,23 @@ class TestRequestHelper:
         mocker.patch("requests.Session.get", side_effect=ValueError("기타 오류"))
         with pytest.raises(ValueError):
             api._request("get", "http://example.test")
+
+
+class TestValidateResponse:
+    def test_rate_limit_raises_typed_error(self, mocker):
+        """초당 거래건수 초과(EGW00201) 응답은 재시도 대상인 KisRateLimitError로 구분한다."""
+        res = mocker.Mock(status_code=500, text='{"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}')
+        res.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과하였습니다."}
+        with pytest.raises(KisRateLimitError):
+            HantuDomesticAPI._validate_response(res)
+
+    def test_other_error_raises_generic_and_success_returns_body(self, mocker):
+        error = mocker.Mock(status_code=200, text="err")
+        error.json.return_value = {"rt_cd": "1", "msg_cd": "OPSQ0001"}
+        with pytest.raises(Exception) as exc_info:
+            HantuDomesticAPI._validate_response(error)
+        assert not isinstance(exc_info.value, KisRateLimitError)
+
+        ok = mocker.Mock(status_code=200)
+        ok.json.return_value = {"rt_cd": "0", "output": []}
+        assert HantuDomesticAPI._validate_response(ok) == {"rt_cd": "0", "output": []}

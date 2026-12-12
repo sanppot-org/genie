@@ -10,7 +10,6 @@
 from dataclasses import dataclass
 from datetime import date
 import logging
-from time import sleep
 
 from src.common.data_adapter import DataSource
 from src.constants import AssetType
@@ -45,12 +44,10 @@ class FinancialRatioSyncService:
             database: Database,
             kis_client: KisFinancialRatioClient,
             chunk_size: int = 200,
-            throttle_sec: float = 0.3,
     ) -> None:
         self._database = database
         self._kis = kis_client
-        self._chunk_size = chunk_size
-        self._throttle_sec = throttle_sec  # KIS 초당 거래건수 제한(EGW00201) 회피용 호출 간격
+        self._chunk_size = chunk_size  # 호출 간격은 HantuBaseAPI 공용 속도 제한기가 맞춘다
 
     def sync(self, skip_current: bool = True, now: date | None = None) -> FinancialRatioSyncResult:
         """active KR_STOCK 전종목 재무비율(연간) 동기화.
@@ -88,9 +85,6 @@ class FinancialRatioSyncService:
                 logger.warning("재무비율 조회 실패 ticker=%s: %s", code, e)
                 api_calls_failed += 1
                 continue
-            finally:
-                if self._throttle_sec > 0:
-                    sleep(self._throttle_sec)  # 초당 거래건수 제한 회피
             rows_received += len(rows)
             buffer.extend(_to_entities(ticker_id, rows))
 

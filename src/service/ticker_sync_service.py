@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
-from time import sleep
 
 from src.common.data_adapter import DataSource
 from src.constants import AssetType
@@ -47,8 +46,8 @@ class TickerSyncService:
     - 기존 row 중 `sector_large_code`가 NULL이고 `kis_checked_at`이 없거나 재확인 주기가 지난 종목
       (KIS가 sector를 비워 주는 종목을 매일 재호출하지 않기 위함)
 
-    한 번 실행에 KIS 호출은 `max_kis_calls`건까지(신규 → 미조회 → 오래된 순), 호출 간격 `throttle_sec`.
-    남은 대상은 다음 실행에서 이어서 처리한다(트랜잭션 장기 점유·EGW00201 방지).
+    한 번 실행에 KIS 호출은 `max_kis_calls`건까지(신규 → 미조회 → 오래된 순). 남은 대상은 다음 실행에서
+    이어서 처리한다(트랜잭션 장기 점유 방지). 호출 간격은 HantuBaseAPI 공용 속도 제한기가 맞춘다.
     """
 
     def __init__(
@@ -59,14 +58,12 @@ class TickerSyncService:
         *,
         max_kis_calls: int = 200,
         kis_recheck_interval: timedelta = timedelta(days=30),
-        throttle_sec: float = 0.1,
     ) -> None:
         self._client = client
         self._repo = repository
         self._kis_client = kis_client
         self._max_kis_calls = max_kis_calls
         self._kis_recheck_interval = kis_recheck_interval
-        self._throttle_sec = throttle_sec  # KIS 초당 거래건수 제한(EGW00201) 회피용 호출 간격
 
     def sync_pykrx(self, now: datetime | None = None) -> SyncResult:
         """pykrx 종목 정보로 DB를 동기화. 모든 변경을 한 트랜잭션에서 commit.
@@ -141,9 +138,7 @@ class TickerSyncService:
         backfill = sorted(backfill_candidates, key=lambda t: _as_utc(t.kis_checked_at) if t.kis_checked_at else _NEVER_CHECKED)
         targets = [t for t in new_entities if t.asset_type == AssetType.KR_STOCK] + backfill
         selected = targets[: self._max_kis_calls]
-        for i, entity in enumerate(selected):
-            if i > 0:
-                sleep(self._throttle_sec)
+        for entity in selected:
             self._enrich_with_kis(entity, now)
         if targets:
             logger.info("KIS 업종 보강: 대상 %d건 중 %d건 조회 (나머지는 다음 실행)", len(targets), len(selected))

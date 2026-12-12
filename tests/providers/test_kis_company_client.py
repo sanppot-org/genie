@@ -7,6 +7,7 @@ import requests
 from tenacity import wait_none
 
 from src.hantu.domestic_api import HantuDomesticAPI
+from src.hantu.exceptions import KisRateLimitError
 from src.hantu.model.domestic.search_stock_info import (
     ResponseBody,
     SearchStockInfoOutput,
@@ -109,7 +110,7 @@ def test_fetch_industry_info_retries_on_rate_limit() -> None:
     """초당 거래건수 초과(EGW00201)는 None으로 삼키지 않고 재시도해 결과를 반환."""
     api = MagicMock(spec=HantuDomesticAPI)
     api.search_stock_info.side_effect = [
-        Exception('Error: {"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}'),
+        KisRateLimitError("EGW00201"),
         _make_response(idx_bztp_lcls_cd="001"),
     ]
     client = KisCompanyClient(api)
