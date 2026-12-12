@@ -95,7 +95,7 @@ class TestGetDailyChart:
             ],
         }
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_daily_chart(ticker="005930", start_date=date(2022, 1, 1), end_date=date(2022, 8, 9))
@@ -174,7 +174,7 @@ class TestGetDailyChart:
             ],
         }
 
-        mock_get = mocker.patch("requests.get", return_value=mock_response)
+        mock_get = mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_daily_chart(ticker="005930", start_date=date(2022, 1, 1), end_date=date(2022, 8, 9), interval=ChartInterval.WEEK)
@@ -252,7 +252,7 @@ class TestGetDailyChart:
             ],
         }
 
-        mock_get = mocker.patch("requests.get", return_value=mock_response)
+        mock_get = mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_daily_chart(ticker="005930", start_date=date(2022, 1, 1), end_date=date(2022, 8, 9), price_type=PriceType.ORIGINAL)
@@ -277,7 +277,7 @@ class TestGetDailyChart:
         mock_response.text = "Bad Request"
         mock_response.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "종목코드 오류"}
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When & Then
         with pytest.raises(Exception, match="Error:"):
@@ -335,7 +335,7 @@ class TestGetMinuteChart:
             ],
         }
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_minute_chart(ticker="005930", target_date=date(2024, 10, 23), target_time=time(13, 0, 0))
@@ -388,7 +388,7 @@ class TestGetMinuteChart:
             ],
         }
 
-        mock_get = mocker.patch("requests.get", return_value=mock_response)
+        mock_get = mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_minute_chart(ticker="005930", target_date=date(2024, 10, 23), target_time=time(13, 0, 0), market_code=MarketCode.KRX)
@@ -413,7 +413,7 @@ class TestGetMinuteChart:
         mock_response.text = "Bad Request"
         mock_response.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "종목코드 오류"}
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When & Then
         with pytest.raises(Exception, match="Error:"):

@@ -19,7 +19,7 @@ def _order_response(mocker):
 
 
 def _sent_body(post_mock) -> dict:
-    """_order는 requests.post(..., data=body.model_dump_json())로 전송 → JSON 파싱."""
+    """_order는 Session.post(..., data=body.model_dump_json())로 전송 → JSON 파싱."""
     return json.loads(post_mock.call_args.kwargs["data"])
 
 
@@ -30,7 +30,7 @@ def _sent_tr_id(post_mock) -> str:
 def test_buy_loc_order_sends_loc_division_and_us_buy_tr_id(mocker):
     api = HantuOverseasAPI(HantuConfig(), AccountType.REAL)
     mocker.patch.object(api, "_get_token", return_value="tok")
-    post = mocker.patch("requests.post", return_value=_order_response(mocker))
+    post = mocker.patch("requests.Session.post", return_value=_order_response(mocker))
 
     out = api.buy_loc_order("TQQQ", 4, "50.00", OverseasExchangeCode.NASD)
 
@@ -47,7 +47,7 @@ def test_buy_loc_order_sends_loc_division_and_us_buy_tr_id(mocker):
 def test_sell_loc_order_sends_loc_division_and_us_sell_tr_id(mocker):
     api = HantuOverseasAPI(HantuConfig(), AccountType.REAL)
     mocker.patch.object(api, "_get_token", return_value="tok")
-    post = mocker.patch("requests.post", return_value=_order_response(mocker))
+    post = mocker.patch("requests.Session.post", return_value=_order_response(mocker))
 
     api.sell_loc_order("SOXL", 3, "20.50", OverseasExchangeCode.NASD)
 
@@ -61,7 +61,7 @@ def test_sell_loc_order_sends_loc_division_and_us_sell_tr_id(mocker):
 def test_sell_moc_order_sends_moc_division_zero_price(mocker):
     api = HantuOverseasAPI(HantuConfig(), AccountType.REAL)
     mocker.patch.object(api, "_get_token", return_value="tok")
-    post = mocker.patch("requests.post", return_value=_order_response(mocker))
+    post = mocker.patch("requests.Session.post", return_value=_order_response(mocker))
 
     api.sell_moc_order("TQQQ", 10, OverseasExchangeCode.NASD)
 

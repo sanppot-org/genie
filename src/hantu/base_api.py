@@ -29,6 +29,9 @@ class HantuBaseAPI:
     # 메모리 캐시는 요청마다의 파일 읽기를 없애고, 파일은 프로세스 간(수동 스크립트 등) 공유용으로 남긴다.
     _token_cache: ClassVar[dict[str, access_token.ResponseBody]] = {}
     _token_locks: ClassVar[dict[str, threading.Lock]] = {}
+    # 프로세스 전체가 공유하는 HTTP 세션 — 요청마다의 TCP·TLS 연결 수립을 없앤다(urllib3 연결 풀은 스레드 안전,
+    # KIS는 쿠키를 쓰지 않음). 자동 재시도 어댑터는 두지 않는다(주문 POST 중복 전송 방지).
+    _session: ClassVar[requests.Session] = requests.Session()
 
     def __init__(self, config: HantuConfig, account_type: AccountType = AccountType.REAL) -> None:
         self.config = config
@@ -59,8 +62,7 @@ class HantuBaseAPI:
         """
         kwargs.setdefault("timeout", (5, 30))  # (connect 5s, read 30s)
         try:
-            # requests.get/post로 디스패치 — 기존 호출 표면과 동일(테스트 mock 호환).
-            return cast(Response, getattr(requests, method.lower())(url, **kwargs))
+            return cast(Response, getattr(self._session, method.lower())(url, **kwargs))
         except (requests.ConnectionError, requests.Timeout) as e:
             logger.warning("KIS API 연결 실패 [%s %s]: %s", method.upper(), url, e)
             raise HantuConnectionError(str(e)) from e

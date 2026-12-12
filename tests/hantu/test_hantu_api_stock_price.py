@@ -44,7 +44,7 @@ class TestGetStockPrice:
             },
         }
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_stock_price("005930")
@@ -89,7 +89,7 @@ class TestGetStockPrice:
             },
         }
 
-        mock_get = mocker.patch("requests.get", return_value=mock_response)
+        mock_get = mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When
         response = api.get_stock_price("005930", MarketCode.KRX)
@@ -116,7 +116,7 @@ class TestGetStockPrice:
         mock_response.text = "Bad Request"
         mock_response.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "종목코드 오류"}
 
-        mocker.patch("requests.get", return_value=mock_response)
+        mocker.patch("requests.Session.get", return_value=mock_response)
 
         # When & Then
         with pytest.raises(Exception, match="Error: Bad Request"):

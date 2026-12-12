@@ -30,7 +30,7 @@ def test_inquire_ccnl_single_page_parses_records(mocker):
     api = HantuOverseasAPI(HantuConfig(), AccountType.REAL)
     mocker.patch.object(api, "_get_token", return_value="tok")
     res = _resp(mocker, "D", [_record("0030000123", "TQQQ", "4", "0", "02")])
-    get = mocker.patch("requests.get", return_value=res)
+    get = mocker.patch("requests.Session.get", return_value=res)
 
     records = api.inquire_ccnl("20260619", "20260619", OverseasExchangeCode.NASD)
 
@@ -50,7 +50,7 @@ def test_inquire_ccnl_follows_continuation(mocker):
     mocker.patch.object(api, "_get_token", return_value="tok")
     first = _resp(mocker, "M", [_record("0030000123", "TQQQ", "2", "2", "02")], fk="FK1", nk="NK1")
     second = _resp(mocker, "D", [_record("0030000999", "SOXL", "3", "0", "01")])
-    get = mocker.patch("requests.get")
+    get = mocker.patch("requests.Session.get")
     get.side_effect = [first, second]
 
     records = api.inquire_ccnl("20260619", "20260619", OverseasExchangeCode.NASD)
@@ -66,7 +66,7 @@ def test_inquire_ccnl_uses_virtual_tr_id(mocker):
     api = HantuOverseasAPI(HantuConfig(), AccountType.VIRTUAL)
     mocker.patch.object(api, "_get_token", return_value="tok")
     res = _resp(mocker, "D", [])
-    get = mocker.patch("requests.get", return_value=res)
+    get = mocker.patch("requests.Session.get", return_value=res)
 
     api.inquire_ccnl("20260619", "20260619", OverseasExchangeCode.NASD)
 

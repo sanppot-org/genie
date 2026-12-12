@@ -34,7 +34,7 @@ def test_concurrent_refresh_issues_once_then_uses_memory_cache(tmp_path, mocker)
         time.sleep(0.05)  # 발급 지연 동안 다른 스레드가 만료 상태를 보도록
         return response
 
-    post = mocker.patch("requests.post", side_effect=slow_post)
+    post = mocker.patch("requests.Session.post", side_effect=slow_post)
     barrier = threading.Barrier(8)
 
     def call(i: int) -> str:
@@ -56,7 +56,7 @@ def test_concurrent_refresh_issues_once_then_uses_memory_cache(tmp_path, mocker)
 def test_uses_valid_token_file_without_issuing(tmp_path, mocker):
     """다른 프로세스가 갱신해 둔 유효 토큰 파일은 재발급 없이 사용한다."""
     (tmp_path / "token.json").write_text(json.dumps(_token_json("file-token")))
-    post = mocker.patch("requests.post")
+    post = mocker.patch("requests.Session.post")
 
     assert HantuDomesticAPI(_config(tmp_path))._get_token() == "file-token"
     post.assert_not_called()
