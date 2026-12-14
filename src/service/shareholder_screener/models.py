@@ -139,3 +139,4 @@ class ScreenResult:
     rows: tuple[CompanyResult, ...]
     as_of_year: int
     years: int
+    snapshot_date: date | None = None

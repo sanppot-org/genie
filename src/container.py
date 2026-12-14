@@ -65,6 +65,10 @@ from src.service.income_statement_service import IncomeStatementService
 from src.service.income_statement_sync_service import IncomeStatementSyncService
 from src.service.rule_screener import RuleScreeningService
 from src.service.screening_service import ScreeningService
+from src.service.shareholder_screener.cached import CachedShareholderScreener
+from src.service.shareholder_screener.config import ScreenerConfig, load_config
+from src.service.shareholder_screener.provider import KrDataProvider
+from src.service.shareholder_screener.service import ShareholderScreenerService
 from src.service.stock_daily_candle_service import StockDailyCandleService
 from src.service.ticker_service import TickerService
 from src.service.ticker_sync_service import TickerSyncService
@@ -77,6 +81,10 @@ from src.strategy.order.order_executor import OrderExecutor
 from src.strategy.strategy_context import StrategyContext
 from src.upbit.upbit_api import UpbitAPI
 from util.binance.binance_api import BinanceAPI
+
+
+def _build_shareholder_screener_service(db: Database, pykrx: PykrxTickerClient, cfg: ScreenerConfig) -> ShareholderScreenerService:
+    return ShareholderScreenerService(KrDataProvider(db, pykrx, cfg), cfg)
 
 
 def _resolve_session(db: Database) -> Session:
@@ -347,6 +355,18 @@ class ApplicationContainer(containers.DeclarativeContainer):
         income_statement_repository=stock_income_statement_repository,
         financial_ratio_repository=stock_financial_ratio_repository,
         screening_service=screening_service,
+    )
+    shareholder_screener_config = providers.Singleton(load_config, None)
+    shareholder_screener_service = providers.Factory(
+        _build_shareholder_screener_service,
+        db=database,
+        pykrx=pykrx_ticker_client,
+        cfg=shareholder_screener_config,
+    )
+    shareholder_screener = providers.Singleton(
+        CachedShareholderScreener,
+        service_factory=shareholder_screener_service.provider,
+        years=shareholder_screener_config.provided.years,
     )
     infinite_buying_service = providers.Factory(
         InfiniteBuyingService,

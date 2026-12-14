@@ -2,6 +2,8 @@
 # ruff: noqa: B008
 
 from dataclasses import asdict
+from datetime import datetime
+import math
 from typing import Literal
 
 from dependency_injector.wiring import Provide, inject
@@ -16,10 +18,14 @@ from src.api.schemas import (
     ScreeningResponse,
     ScreeningRowResponse,
     ScreeningScoreBreakdown,
+    ShareholderScreeningResponse,
+    ShareholderScreeningRow,
 )
 from src.container import ApplicationContainer
 from src.service.rule_screener import Comparator, Condition, Predicate, RuleScreeningResult, RuleScreeningService
 from src.service.screening_service import ScreeningFilters, ScreeningResult, ScreeningService
+from src.service.shareholder_screener.cached import CachedShareholderScreener
+from src.service.shareholder_screener.models import METRIC_KEYS, CompanyResult, MetricStatus, ScreenResult
 
 router = APIRouter(tags=["screening"])
 
@@ -147,4 +153,39 @@ def _to_response(result: ScreeningResult) -> ScreeningResponse:
             )
             for r in result.rows
         ],
+    )
+
+
+_CLASSIFICATION_ORDER = {"통과": 0, "탈락": 1, "데이터 부족": 2}
+
+
+@router.get("/screening/shareholder-return", response_model=GenieResponse[ShareholderScreeningResponse])
+@inject
+def get_shareholder_return_screening(
+        screener: CachedShareholderScreener = Depends(Provide[ApplicationContainer.shareholder_screener]),
+) -> GenieResponse[ShareholderScreeningResponse]:
+    """주주환원 스크리너 결과(KST 일 단위 캐시). 통과(점수 내림차순) → 탈락 → 데이터 부족, 같은 그룹은 종목코드순."""
+    result, computed_at = screener.get()
+    return GenieResponse(data=_to_shareholder_response(result, computed_at))
+
+
+def _to_shareholder_row(r: CompanyResult) -> ShareholderScreeningRow:
+    metrics: dict[str, float | None] = {}
+    for key in METRIC_KEYS:
+        m = r.metrics.get(key)
+        metrics[key] = m.value if m is not None and m.status == MetricStatus.OK and m.value is not None and math.isfinite(m.value) else None
+    return ShareholderScreeningRow(
+        code=r.company.code, name=r.company.name, sector=r.company.sector, classification=r.classification,
+        score=r.score if r.score is not None and math.isfinite(r.score) else None,
+        market_cap=r.market_cap if r.market_cap is not None and math.isfinite(r.market_cap) else None,
+        reason=r.reason_text, is_financial=r.company.is_financial, metrics=metrics,
+    )
+
+
+def _to_shareholder_response(result: ScreenResult, computed_at: datetime) -> ShareholderScreeningResponse:
+    rows = sorted(result.rows, key=lambda r: (_CLASSIFICATION_ORDER[r.classification], -(r.score or 0.0), r.company.code))
+    counts = {name: sum(1 for r in rows if r.classification == name) for name in _CLASSIFICATION_ORDER}
+    return ShareholderScreeningResponse(
+        as_of_year=result.as_of_year, years=result.years, computed_at=computed_at, snapshot_date=result.snapshot_date,
+        counts=counts, rows=[_to_shareholder_row(r) for r in rows],
     )

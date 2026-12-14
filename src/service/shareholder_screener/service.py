@@ -37,7 +37,8 @@ class ShareholderScreenerService:
 
         scores = score([(r.company.code, r.metrics) for r in results if r.classification == "통과"], self._cfg.scoring.weights)
         rows = tuple(replace(r, score=scores.get(r.company.code)) if r.classification == "통과" else r for r in results)
-        return ScreenResult(rows=rows, as_of_year=as_of_year, years=years)
+        snapshot_date = next((s.as_of for s in snapshots.values()), None)
+        return ScreenResult(rows=rows, as_of_year=as_of_year, years=years, snapshot_date=snapshot_date)
 
     @staticmethod
     def _flags(company: CompanyData, adjust_flags: list[str], metric_flags: list[str], has_snapshot: bool) -> tuple[str, ...]:

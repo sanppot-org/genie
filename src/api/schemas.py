@@ -508,3 +508,24 @@ class UsTickerInfo(BaseModel):
     candle_count: int
     first_date: date | None
     last_date: date | None
+
+
+class ShareholderScreeningRow(BaseModel):
+    code: str
+    name: str
+    sector: str | None
+    classification: Literal["통과", "탈락", "데이터 부족"]
+    score: float | None
+    market_cap: float | None
+    reason: str
+    is_financial: bool
+    metrics: dict[str, float | None]
+
+
+class ShareholderScreeningResponse(BaseModel):
+    as_of_year: int
+    years: int
+    computed_at: datetime
+    snapshot_date: date | None
+    counts: dict[str, int]
+    rows: list[ShareholderScreeningRow]
