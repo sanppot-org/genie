@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,9 +74,19 @@ export default function ShareholderReturnPage() {
   const [sortKey, setSortKey] = useState<SortKey>("score");
   const [order, setOrder] = useState<"asc" | "desc">("desc");
 
+  const deferredQ = useDeferredValue(q);
+
+  // 점수 순위: 전체 통과 목록 기준으로 한 번만 계산 (data.rows는 점수 내림차순이지만 정렬을 가정하지 않는다)
+  const rankByCode = useMemo(() => {
+    const passed = (data?.rows ?? [])
+      .filter((r) => r.classification === "통과")
+      .sort((a, b) => (sortValue(b, "score") ?? -Infinity) - (sortValue(a, "score") ?? -Infinity));
+    return new Map(passed.map((r, i) => [r.code, i + 1]));
+  }, [data]);
+
   const rows = useMemo(() => {
     if (!data) return [];
-    const needle = q.trim().toLowerCase();
+    const needle = deferredQ.trim().toLowerCase();
     const filtered = data.rows.filter(
       (r) =>
         r.classification === tab &&
@@ -92,7 +102,7 @@ export default function ShareholderReturnPage() {
       if (bv === null) return -1;
       return (av - bv) * dir;
     });
-  }, [data, tab, q, sortKey, order]);
+  }, [data, tab, deferredQ, sortKey, order]);
 
   function handleHeaderClick(key: SortKey) {
     if (key === sortKey) {
@@ -201,10 +211,10 @@ export default function ShareholderReturnPage() {
                       </td>
                     </tr>
                   )}
-                  {rows.map((row, i) =>
+                  {rows.map((row) =>
                     isPass ? (
                       <tr key={row.code} className="border-b border-border last:border-0 hover:bg-muted/40">
-                        <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{i + 1}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{rankByCode.get(row.code)}</td>
                         <td className="px-3 py-2">
                           <StockCell row={row} />
                         </td>
