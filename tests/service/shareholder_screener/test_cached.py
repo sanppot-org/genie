@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,3 +37,17 @@ def test_exception_not_cached() -> None:
     with pytest.raises(RuntimeError):
         cached.get()
     assert cached.get()[0].as_of_year == 2025
+
+
+def test_degraded_result_expires_after_ttl() -> None:
+    now = [datetime(2026, 12, 14, 9, 0)]
+    service = MagicMock()
+    service.screen.side_effect = lambda u, y, n: ScreenResult(rows=(), as_of_year=y, years=n, snapshot_date=None)
+    cached = CachedShareholderScreener(lambda: service, 10, lambda: date(2026, 12, 14), lambda: now[0])
+    cached.get()
+    now[0] += timedelta(minutes=9)
+    cached.get()
+    assert service.screen.call_count == 1
+    now[0] += timedelta(minutes=2)
+    cached.get()
+    assert service.screen.call_count == 2

@@ -33,6 +33,7 @@ from src.service.dividend_sync_service import DividendSyncService
 from src.service.financial_ratio_sync_service import FinancialRatioSyncService
 from src.service.fundamental_sync_service import FundamentalSyncService
 from src.service.income_statement_sync_service import IncomeStatementSyncService
+from src.service.shareholder_screener.cached import CachedShareholderScreener
 from src.service.ticker_sync_service import TickerSyncService
 from src.service.treasury_stock_sync_service import TreasuryStockSyncService
 from src.service.us_stock_daily_candle_service import UsStockDailyCandleService
@@ -501,3 +502,15 @@ def collect_dart_financials_weekly(
         mark_rollback_only()
         logger.exception("DART 재무 수집 실패")
         slack_client.send_status(f"DART 재무 수집 실패: {e}")
+
+
+@inject
+def warm_shareholder_screener(
+        screener: CachedShareholderScreener = Provide[ApplicationContainer.shareholder_screener],
+) -> None:
+    """주주환원 스크리너 캐시 예열 — 첫 사용자 요청이 수십 초 계산(nginx 60s 타임아웃)을 겪지 않도록. 실패해도 raise하지 않는다."""
+    try:
+        result, _ = screener.get()
+        logger.info("주주환원 스크리너 예열 완료 rows=%d snapshot_date=%s", len(result.rows), result.snapshot_date)
+    except Exception:
+        logger.exception("주주환원 스크리너 예열 실패")

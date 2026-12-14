@@ -21,6 +21,7 @@ from src.scheduled_tasks.tasks import (
     sync_us_stock_daily_candles,
     update_bithumb_krw,
     update_data,
+    warm_shareholder_screener,
 )
 from src.scheduler_config import ScheduleConfig
 
@@ -141,6 +142,12 @@ def get_schedules() -> list[ScheduleConfig]:
             trigger=CronTrigger(day_of_week="sat", hour=6, minute=0),
             id="collect_dart_financials_weekly",
             name="DART 재무 증분 수집·정규화",
+        ),
+        ScheduleConfig(
+            func=warm_shareholder_screener,
+            trigger=CronTrigger(hour=6, minute=30),
+            id="warm_shareholder_screener",
+            name="주주환원 스크리너 캐시 예열",
         ),
     ])
 

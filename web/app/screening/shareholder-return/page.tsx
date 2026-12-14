@@ -5,6 +5,7 @@ import { useDeferredValue, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ApiError } from "@/lib/api";
 import type { ShareholderClassification, ShareholderScreeningRow } from "@/lib/types";
 import { useShareholderScreening } from "@/lib/use-shareholder-screening";
 import { formatNumber, formatPercent } from "@/lib/utils";
@@ -47,6 +48,10 @@ function formatMarketCap(won: number | null): string {
   const eok = won / 1e8;
   if (eok >= 10000) return `${formatNumber(eok / 10000, 1)}조`;
   return `${formatNumber(Math.round(eok), 0)}억`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof ApiError ? `조회에 실패했습니다 (HTTP ${error.status}).` : "조회에 실패했습니다.";
 }
 
 function StockCell({ row }: { row: ShareholderScreeningRow }) {
@@ -129,15 +134,15 @@ export default function ShareholderReturnPage() {
         )}
       </header>
 
-      {query.isLoading && (
+      {!data && query.isFetching && (
         <p className="text-sm text-muted-foreground">
           스크리닝 계산 중… (첫 계산은 수십 초 걸릴 수 있습니다)
         </p>
       )}
 
-      {query.isError && (
+      {query.isError && !query.isFetching && (
         <div className="space-y-2 text-sm text-destructive">
-          <p>조회 실패: {(query.error as Error).message}</p>
+          <p>{errorMessage(query.error)} 잠시 후 다시 시도해 주세요.</p>
           <Button size="sm" variant="outline" onClick={() => query.refetch()}>
             다시 시도
           </Button>
