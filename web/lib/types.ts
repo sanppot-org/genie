@@ -302,3 +302,28 @@ export interface UsBackfillResult {
   rows_upserted: number;
   failed_tickers: string[];
 }
+
+// ── Shareholder-return screener ──────────────────────────────────────────────
+
+export type ShareholderClassification = "통과" | "탈락" | "데이터 부족";
+
+export interface ShareholderScreeningRow {
+  code: string;
+  name: string;
+  sector: string | null;
+  classification: ShareholderClassification;
+  score: number | null;
+  market_cap: number | null;
+  reason: string;
+  is_financial: boolean;
+  metrics: Record<string, number | null>;
+}
+
+export interface ShareholderScreeningResponse {
+  as_of_year: number;
+  years: number;
+  computed_at: string;
+  snapshot_date: string | null;
+  counts: Record<ShareholderClassification, number>;
+  rows: ShareholderScreeningRow[];
+}

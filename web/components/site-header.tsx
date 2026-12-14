@@ -32,6 +32,12 @@ export function SiteHeader() {
           필터
         </Link>
         <Link
+          href="/screening/shareholder-return"
+          className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+        >
+          주주환원
+        </Link>
+        <Link
           href="/lab"
           className="text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
