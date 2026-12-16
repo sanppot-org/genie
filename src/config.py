@@ -73,8 +73,9 @@ class HantuConfig(BaseSettings):
 
     v_token_path: str = Field(..., min_length=1, description="한국투자증권 가상 토큰 저장 경로", alias="V_TOKEN_PATH")
 
-    # 앱키별 초당 호출 한도(프로세스 공용 속도 제한기). KIS 공식 수치 미확인 — 실전 약 20건/초 대비 여유, 모의는 보수적.
-    rate_limit_per_sec: float = Field(15.0, gt=0, description="한국투자증권 실계좌 초당 호출 한도", alias="KIS_RATE_LIMIT_PER_SEC")
+    # 앱키별 초당 호출 한도(프로세스 공용 속도 제한기). KIS 공식 수치 미확인 — 운영에서 15건/초도 EGW00201이
+    # 호출의 약 8% 발생(2026-12-14)해 10건/초로 낮춤. 남는 초과는 `_request`의 GET 재시도가 흡수. 모의는 보수적.
+    rate_limit_per_sec: float = Field(10.0, gt=0, description="한국투자증권 실계좌 초당 호출 한도", alias="KIS_RATE_LIMIT_PER_SEC")
 
     v_rate_limit_per_sec: float = Field(1.0, gt=0, description="한국투자증권 가상계좌 초당 호출 한도", alias="V_KIS_RATE_LIMIT_PER_SEC")
 

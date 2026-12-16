@@ -46,6 +46,42 @@ class TestRequestHelper:
             api._request("get", "http://example.test")
 
 
+def _rate_limited(mocker):
+    res = mocker.Mock(status_code=500, text='{"rt_cd":"1","msg_cd":"EGW00201"}')
+    res.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00201"}
+    return res
+
+
+class TestRateLimitRetry:
+    def _api(self) -> HantuDomesticAPI:
+        return HantuDomesticAPI(HantuConfig(), AccountType.VIRTUAL)
+
+    def test_get_resends_same_request_until_not_rate_limited(self, mocker):
+        """연속조회 중 EGW00201이 와도 같은 페이지를 다시 받아 이어간다. 소진하면 마지막 응답을 돌려준다."""
+        sleep = mocker.patch("src.hantu.base_api.time.sleep")
+        ok = mocker.Mock(status_code=200)
+        mock_get = mocker.patch("requests.Session.get", side_effect=[_rate_limited(mocker), _rate_limited(mocker), ok])
+
+        assert self._api()._request("get", "http://example.test", params={"CTS": "p2"}) is ok
+        assert mock_get.call_count == 3
+        assert all(c.kwargs["params"] == {"CTS": "p2"} for c in mock_get.call_args_list)
+        assert [c.args[0] for c in sleep.call_args_list] == [1.0, 2.0]
+
+        exhausted = _rate_limited(mocker)
+        mocker.patch("requests.Session.get", return_value=exhausted)
+        assert self._api()._request("get", "http://example.test") is exhausted
+
+    def test_post_is_not_resent_on_rate_limit(self, mocker):
+        """주문·토큰 POST는 중복 전송 위험이 있어 재시도하지 않는다."""
+        sleep = mocker.patch("src.hantu.base_api.time.sleep")
+        limited = _rate_limited(mocker)
+        mock_post = mocker.patch("requests.Session.post", return_value=limited)
+
+        assert self._api()._request("post", "http://example.test") is limited
+        assert mock_post.call_count == 1
+        sleep.assert_not_called()
+
+
 class TestValidateResponse:
     def test_rate_limit_raises_typed_error(self, mocker):
         """초당 거래건수 초과(EGW00201) 응답은 재시도 대상인 KisRateLimitError로 구분한다."""

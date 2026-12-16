@@ -35,6 +35,8 @@ def test_concurrent_calls_are_spaced_by_interval() -> None:
 def test_limiter_shared_per_app_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """국내/해외 인스턴스는 같은 앱키라 제한기 하나를 공유하고, 앱키가 다른 모의계좌는 따로 쓴다."""
     monkeypatch.setattr("src.hantu.base_api.RateLimiter", RateLimiter)  # conftest의 no-op 대체를 되돌림
+    monkeypatch.setenv("APP_KEY", "real-key")  # 실행 환경과 무관하게 실전/모의 앱키를 다르게 고정
+    monkeypatch.setenv("V_APP_KEY", "virtual-key")
     config = HantuConfig()
 
     domestic, overseas = HantuDomesticAPI(config), HantuOverseasAPI(config)
