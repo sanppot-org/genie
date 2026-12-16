@@ -1,0 +1,34 @@
+"""종목별 실패를 삼키는 sync가 '완료'로 끝나도 호출이 전부 실패했으면 Slack 알림을 보내는지 검증."""
+
+from unittest.mock import MagicMock
+
+from src.scheduled_tasks.tasks import sync_kr_stock_income_statements
+from src.service.income_statement_sync_service import IncomeStatementSyncResult
+
+
+def _result(attempted: int, failed: int) -> IncomeStatementSyncResult:
+    return IncomeStatementSyncResult(
+        ticker_count=2771, skipped_current=0, api_calls_attempted=attempted, api_calls_failed=failed,
+        rows_received=0, rows_upserted=0, chunks_committed=0, chunks_failed=0,
+    )
+
+
+def _run(result: IncomeStatementSyncResult) -> MagicMock:
+    service = MagicMock()
+    service.sync.return_value = result
+    slack = MagicMock()
+    sync_kr_stock_income_statements.__wrapped__(service=service, slack_client=slack)  # type: ignore[attr-defined]
+    return slack
+
+
+def test_all_calls_failed_sends_alert() -> None:
+    slack = _run(_result(attempted=5542, failed=5542))
+
+    slack.send_status.assert_called_once()
+    assert "손익계산서" in slack.send_status.call_args[0][0]
+    assert "5542건 전부 실패" in slack.send_status.call_args[0][0]
+
+
+def test_partial_failure_or_nothing_attempted_is_silent() -> None:
+    assert not _run(_result(attempted=5542, failed=20)).send_status.called
+    assert not _run(_result(attempted=0, failed=0)).send_status.called
