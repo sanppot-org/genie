@@ -43,12 +43,14 @@ from src.upbit.upbit_api import UpbitAPI
 logger = logging.getLogger(__name__)
 
 
-def _alert_if_all_failed(slack_client: SlackClient, label: str, attempted: int, failed: int) -> None:
-    """예외 없이 끝났어도 시도한 호출이 전부 실패했으면 알린다.
+def _alert_if_all_failed(slack_client: SlackClient, label: str, attempted: int, failed: int, aborted: bool = False) -> None:
+    """예외 없이 끝났어도 시도한 호출이 전부 실패했거나 연속 실패로 중단했으면 알린다.
 
     종목별 실패를 삼키는 sync는 외부 API가 통째로 막혀도 '완료'로 끝나 알림이 없다(2026-12-14 KIS 재무 API 전수 실패).
     """
-    if attempted > 0 and failed == attempted:
+    if aborted:
+        slack_client.send_status(f"{label} 동기화: 연속 실패로 중단(호출 {attempted}건 중 {failed}건 실패) — 외부 API 장애 의심, 서버 로그 확인")
+    elif attempted > 0 and failed == attempted:
         slack_client.send_status(f"{label} 동기화: 호출 {attempted}건 전부 실패 — 외부 API 장애 의심, 서버 로그 확인")
 
 
@@ -306,12 +308,13 @@ def sync_kr_stock_income_statements(
     """
     try:
         result = service.sync(skip_current=True)
-        logger.info(
-            "손익계산서 동기화 완료 tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
-            result.ticker_count, result.skipped_current, result.api_calls_failed,
+        logger.log(
+            logging.ERROR if result.broken else logging.INFO,
+            "손익계산서 동기화 %s tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
+            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_failed,
             result.rows_upserted, result.chunks_failed,
         )
-        _alert_if_all_failed(slack_client, "손익계산서", result.api_calls_attempted, result.api_calls_failed)
+        _alert_if_all_failed(slack_client, "손익계산서", result.api_calls_attempted, result.api_calls_failed, result.aborted)
     except Exception as e:
         mark_rollback_only()
         logger.exception("손익계산서 동기화 실패")
@@ -332,12 +335,13 @@ def sync_kr_stock_financial_ratios(
     """
     try:
         result = service.sync(skip_current=True)
-        logger.info(
-            "재무비율 동기화 완료 tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
-            result.ticker_count, result.skipped_current, result.api_calls_failed,
+        logger.log(
+            logging.ERROR if result.broken else logging.INFO,
+            "재무비율 동기화 %s tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
+            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_failed,
             result.rows_upserted, result.chunks_failed,
         )
-        _alert_if_all_failed(slack_client, "재무비율", result.api_calls_attempted, result.api_calls_failed)
+        _alert_if_all_failed(slack_client, "재무비율", result.api_calls_attempted, result.api_calls_failed, result.aborted)
     except Exception as e:
         mark_rollback_only()
         logger.exception("재무비율 동기화 실패")
