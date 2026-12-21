@@ -36,6 +36,10 @@ DEFAULT_CACHE_DIR = ".cache"
 
 KST = ZoneInfo("Asia/Seoul")
 
+# 손익계산서 결산 주기 (stock_income_statements.period_type). QUARTER는 회계연도 누적값.
+PERIOD_ANNUAL = "ANNUAL"
+PERIOD_QUARTER = "QUARTER"
+
 RESERVED_BALANCE = 10_000
 MIN_ALLOCATED_BALANCE = 50_000
 

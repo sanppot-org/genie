@@ -141,16 +141,17 @@ class IncomeStatementSeriesResponse(BaseModel):
 
 
 class SyncFinancialsResponse(BaseModel):
-    """KIS 손익계산서 동기화 응답."""
+    """손익계산서 동기화(DART) 응답."""
 
-    ticker_count: int
-    skipped_current: int
-    api_calls_attempted: int
-    api_calls_failed: int
-    rows_received: int
+    companies: int
+    skipped_unmapped: int
+    calls: int
+    cached_skips: int
+    saved: int
+    collect_failed: int
+    stopped_reason: str | None
     rows_upserted: int
-    chunks_committed: int
-    chunks_failed: int
+    normalize_failed: int
 
 
 class GenieResponse[T](BaseModel):

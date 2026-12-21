@@ -300,21 +300,16 @@ def sync_kr_stock_income_statements(
         service: IncomeStatementSyncService = Provide[ApplicationContainer.income_statement_sync_service],
         slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
 ) -> None:
-    """KR 주식 손익계산서 동기화 (주 1회, 매주 월요일 19:00 KST).
+    """KR 주식 손익계산서 동기화 — DART 정기보고서 재무제표 (주 1회, 매주 월요일 19:00 KST).
 
-    재무는 분기 갱신이라 주 1회로 충분. 증분 가드(skip_current)로 이미 최신 분기를
-    커버한 종목은 호출 생략. 청크 커밋이라 부분 진행도 보존되며 멱등 재실행 안전.
-    초기 전종목 백필은 scripts/backfill_income_statements.py 사용.
+    작년·올해 기간이 끝난 분기·반기·사업보고서를 최신순으로 수집(캐시된 키는 생략, 예산 3,000콜)한 뒤 정규화.
+    예산이 모자라면 다음 주에 이어서 채운다. 과거 이력 백필은 scripts/backfill_income_statements.py.
+    Slack 알림: 예외, 한도초과·점검·연속 실패 중단, 수집·정규화 실패 건수 > 0 (예산 소진은 정상 — 알림 없음).
     """
     try:
-        result = service.sync(skip_current=True)
-        logger.log(
-            logging.ERROR if result.broken else logging.INFO,
-            "손익계산서 동기화 %s tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
-            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_failed,
-            result.rows_upserted, result.chunks_failed,
-        )
-        _alert_if_all_failed(slack_client, "손익계산서", result.api_calls_attempted, result.api_calls_failed, result.aborted)
+        result = service.sync()
+        if result.broken:
+            slack_client.send_status(f"손익계산서 동기화(DART) 경고: {result}")
     except Exception as e:
         mark_rollback_only()
         logger.exception("손익계산서 동기화 실패")

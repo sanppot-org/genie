@@ -12,8 +12,8 @@ from src.api.schemas import (
     IncomeStatementSeriesResponse,
     SyncFinancialsResponse,
 )
+from src.constants import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.container import ApplicationContainer
-from src.providers.kis_income_statement_client import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.service.income_statement_service import IncomeStatementPointData, IncomeStatementService
 from src.service.income_statement_sync_service import IncomeStatementSyncService
 
@@ -96,6 +96,6 @@ def get_financial_estimates(
 def sync_kr_stock_financials(
         service: IncomeStatementSyncService = Depends(Provide[ApplicationContainer.income_statement_sync_service]),
 ) -> GenieResponse[SyncFinancialsResponse]:
-    """증분 수동 동기화(이미 최신 분기 커버 종목은 skip). 대량 초기 적재는 백필 스크립트 사용."""
-    result = service.sync(skip_current=True)
+    """DART 증분 수동 동기화(스케줄 잡과 동일 — 캐시된 보고서는 생략). 과거 이력은 백필 스크립트 사용."""
+    result = service.sync()
     return GenieResponse(data=SyncFinancialsResponse(**asdict(result)))

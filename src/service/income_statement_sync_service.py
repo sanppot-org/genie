@@ -1,229 +1,140 @@
-"""손익계산서 동기화 서비스 — KIS income_statement → `stock_income_statements`.
+"""손익계산서 동기화 서비스 — DART 정기보고서 재무제표 → `stock_income_statements`.
 
-대량(전종목 × 2주기) 수집. 핵심 안전장치(설계 검토 반영):
-- KIS API 호출 루프를 **DB 트랜잭션 밖**에서 수행하고, **청크 단위로 독립 session_scope**를
-  열어 커밋 → 장기 idle-in-transaction / QueuePool 고갈 회피.
-- 증분 가드: 이미 최신 결산기를 커버한 종목은 skip(정상 cron 호출량 감소). 백필은 skip_current=False.
-- best-effort: 종목별 API 실패는 카운트 후 진행. 단 호출이 연속 N회 실패하면 외부 API 장애로 보고
-  중단한다(2026-11~12 KIS `finance/*` 전면 OPSQ0001 때 전종목 5,544회를 헛호출).
+2026-11 중순부터 KIS `finance/*`가 OPSQ0001/404로 전면 거부돼 KIS에서 DART로 전환했다(logs.md 2026-12-21).
+- 수집: `DartFinancialCollector.collect_statements`가 분기·반기·사업보고서 재무제표 원본을 `dart_raw_reports`에 캐시
+  (DART 재무 증분 수집과 같은 캐시·예산). 최신 보고서부터 (보고서 → 회사) 순이라 예산이 모자라도 최근 결산기가 먼저 찬다.
+- 정규화: 원본만 읽어 KIS와 같은 형식(억원, 분기=누적)으로 UPSERT — 겹치는 결산기는 DART 값으로 덮어쓴다.
+  회사마다 독립 session_scope. 변환 규칙은 `dart_income_statement` 참고(경상이익 자리 = 법인세비용차감전순이익).
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 import logging
 
-from src.common.data_adapter import DataSource
-from src.constants import AssetType
+from src.constants import KST, AssetType
+from src.database.dart_raw_report_repository import DartRawReportRepository
 from src.database.database import Database
 from src.database.models import StockIncomeStatement
+from src.database.stock_annual_financial_repository import StockAnnualFinancialRepository
 from src.database.stock_income_statement_repository import StockIncomeStatementRepository
 from src.database.ticker_repository import TickerRepository
-from src.providers.kis_income_statement_client import (
-    PERIOD_ANNUAL,
-    PERIOD_QUARTER,
-    IncomeStatementRow,
-    KisIncomeStatementClient,
-)
+from src.providers.dart_financial_client import REPRT_ANNUAL, REPRT_HALF, REPRT_Q1, REPRT_Q3, DartFinancialClient
+from src.service.dart_financial_collector import DartFinancialCollector, screening_universe
+from src.service.dart_income_statement import FiscalCalendar, reports_to_values
 
 logger = logging.getLogger(__name__)
 
-_PERIODS = (PERIOD_ANNUAL, PERIOD_QUARTER)
+DEFAULT_DAILY_BUDGET = 3_000
+_REPORT_ORDER = (REPRT_Q1, REPRT_HALF, REPRT_Q3, REPRT_ANNUAL)  # 회계연도 내 시간순
+_PERIOD_END = {REPRT_Q1: (3, 31), REPRT_HALF: (6, 30), REPRT_Q3: (9, 30), REPRT_ANNUAL: (12, 31)}  # 12월 결산 기준
+_RECHECK_WINDOW = timedelta(days=150)  # 기간 말 후 이만큼은 미제출(013)을 매주 재확인 (분기 45일·사업 90일 기한 + 지연 제출 여유)
 
 
 @dataclass(frozen=True)
 class IncomeStatementSyncResult:
-    """sync 결과 통계 (의미 분리)."""
-
-    ticker_count: int          # 대상 KR_STOCK 수
-    skipped_current: int       # 증분 가드로 skip한 종목 수
-    api_calls_attempted: int   # 시도한 (ticker, period) 호출 수
-    api_calls_failed: int      # 실패한 호출 수
-    rows_received: int         # 파싱된 결산기 행 수
-    rows_upserted: int         # 커밋 성공 청크의 행 수
-    chunks_committed: int      # 커밋 성공 청크 수
-    chunks_failed: int         # 커밋 실패 청크 수
-    aborted: bool = False      # 연속 실패로 중단했는지
+    companies: int              # corp_code 매핑된 종목 수
+    skipped_unmapped: int       # corp_code 매핑 실패
+    calls: int                  # DART 호출 수
+    cached_skips: int           # 캐시로 건너뛴 키 수
+    saved: int                  # 저장한 원본 응답 수
+    collect_failed: int         # 실패해 다음 실행으로 미룬 호출 수
+    stopped_reason: str | None  # None | "budget" | "quota" | "maintenance" | "errors"
+    rows_upserted: int          # UPSERT한 손익계산서 행 수
+    normalize_failed: int       # 정규화 중 예외로 건너뛴 종목 수
 
     @property
     def broken(self) -> bool:
-        """외부 API 장애로 볼 결과 — 연속 실패로 중단했거나 시도한 호출이 전부 실패."""
-        return self.aborted or (self.api_calls_attempted > 0 and self.api_calls_failed == self.api_calls_attempted)
+        """알림 대상 — 한도초과·점검·연속 실패 중단 또는 실패 건이 있음 (예산 소진은 정상)."""
+        return self.stopped_reason in ("quota", "maintenance", "errors") or self.collect_failed > 0 or self.normalize_failed > 0
+
+
+def due_reports(today: date, years: list[int] | None = None) -> list[tuple[int, str]]:
+    """수집할 (사업연도, 보고서) 최신순. 기본은 작년·올해 중 기간이 끝난 보고서(12월 결산 기준)."""
+    if years is not None:
+        return [(y, r) for y in sorted(years, reverse=True) for r in reversed(_REPORT_ORDER)]
+    return [
+        (y, r) for y in (today.year, today.year - 1) for r in reversed(_REPORT_ORDER)
+        if date(y, *_PERIOD_END[r]) < today
+    ]
+
+
+def _recent(reports: list[tuple[int, str]], today: date) -> set[tuple[int, str]]:
+    return {(y, r) for y, r in reports if today - date(y, *_PERIOD_END[r]) <= _RECHECK_WINDOW}
 
 
 class IncomeStatementSyncService:
-    """KIS 손익계산서를 `stock_income_statements`에 동기화."""
+    """DART 재무제표로 `stock_income_statements` 동기화."""
 
     def __init__(
             self,
             database: Database,
-            kis_client: KisIncomeStatementClient,
-            chunk_size: int = 200,
-            max_consecutive_failures: int = 20,
+            collector: DartFinancialCollector,
+            client: DartFinancialClient,
+            daily_budget: int = DEFAULT_DAILY_BUDGET,
     ) -> None:
         self._database = database
-        self._kis = kis_client
-        self._chunk_size = chunk_size  # 호출 간격은 HantuBaseAPI 공용 속도 제한기가 맞춘다
-        self._max_consecutive_failures = max_consecutive_failures
+        self._collector = collector
+        self._client = client
+        self._daily_budget = daily_budget
 
-    def sync(self, skip_current: bool = True, now: date | None = None) -> IncomeStatementSyncResult:
-        """active KR_STOCK 전종목 손익계산서 동기화.
+    def sync(self, now: date | None = None, years: list[int] | None = None, stock_codes: list[str] | None = None) -> IncomeStatementSyncResult:
+        """수집 후 정규화.
 
         Args:
-            skip_current: True면 이미 최신 분기를 커버한 종목 skip(정상 cron). 백필은 False.
-            now: 증분 가드 기준일(테스트용). 미지정 시 호출 시점.
+            now: 기준일(테스트용). 미지정 시 오늘(KST).
+            years: 지정하면 해당 사업연도 전 보고서(백필). 미지정 시 작년·올해 기간이 끝난 보고서.
+            stock_codes: 대상 종목. 미지정 시 활성 KR_STOCK 보통주(우선주·스팩 제외).
         """
-        targets = self._load_targets()
-        today = now or date.today()
-        latest_q = self._latest_by_ticker(PERIOD_QUARTER) if skip_current else {}
-        latest_a = self._latest_by_ticker(PERIOD_ANNUAL) if skip_current else {}
-        expected_q = _latest_expected_quarter_stac_yymm(today)
-        expected_a = _latest_expected_annual_stac_yymm(today)
+        today = now or datetime.now(KST).date()
+        reports = due_reports(today, years)
+        tickers = self._load_universe()
+        codes = stock_codes if stock_codes is not None else sorted(tickers)
+        collected = self._collector.collect_statements(codes, reports, self._daily_budget, recheck=_recent(reports, today))
 
-        buffer: list[StockIncomeStatement] = []
-        ticker_count = 0
-        skipped_current = 0
-        api_calls_attempted = 0
-        api_calls_failed = 0
-        rows_received = 0
-        rows_upserted = 0
-        chunks_committed = 0
-        chunks_failed = 0
-        consecutive_failed = 0
-        aborted = False
-
-        for ticker_id, code in targets:
-            if aborted:
-                break
-            ticker_count += 1
-
-            # 분기·연간 둘 다 최신 결산기를 커버할 때만 skip (한쪽만 적재된 종목 누락 방지).
-            if (
-                skip_current
-                and latest_q.get(ticker_id, "") >= expected_q
-                and latest_a.get(ticker_id, "") >= expected_a
-            ):
-                skipped_current += 1
+        upserted = failed = 0
+        report_years = sorted({y for y, _ in reports})
+        for code in codes:
+            if code not in tickers:
                 continue
-
-            for period in _PERIODS:
-                api_calls_attempted += 1
-                try:
-                    rows = self._kis.fetch(code, period)
-                except Exception as e:
-                    logger.warning("손익계산서 조회 실패 ticker=%s period=%s: %s", code, period, e)
-                    api_calls_failed += 1
-                    consecutive_failed += 1
-                    if consecutive_failed >= self._max_consecutive_failures:
-                        logger.error("손익계산서 조회가 연속 %d회 실패 — 외부 API 장애로 보고 중단 (마지막 ticker=%s)", consecutive_failed, code)
-                        aborted = True
-                        break
-                    continue
-                consecutive_failed = 0
-                rows_received += len(rows)
-                buffer.extend(_to_entities(ticker_id, rows))
-
-            if len(buffer) >= self._chunk_size:
-                committed, ok = self._commit_chunk(buffer)
-                rows_upserted += committed
-                chunks_committed += 1 if ok else 0
-                chunks_failed += 0 if ok else 1
-                buffer = []
-
-        if buffer:
-            committed, ok = self._commit_chunk(buffer)
-            rows_upserted += committed
-            chunks_committed += 1 if ok else 0
-            chunks_failed += 0 if ok else 1
+            try:
+                upserted += self._normalize(code, tickers[code], report_years)
+            except Exception:
+                logger.exception("손익계산서 정규화 실패 건너뜀 stock=%s", code)
+                failed += 1
 
         result = IncomeStatementSyncResult(
-            ticker_count=ticker_count,
-            skipped_current=skipped_current,
-            api_calls_attempted=api_calls_attempted,
-            api_calls_failed=api_calls_failed,
-            rows_received=rows_received,
-            rows_upserted=rows_upserted,
-            chunks_committed=chunks_committed,
-            chunks_failed=chunks_failed,
-            aborted=aborted,
+            companies=collected.companies, skipped_unmapped=collected.skipped_unmapped, calls=collected.calls,
+            cached_skips=collected.cached_skips, saved=collected.saved, collect_failed=collected.failed,
+            stopped_reason=collected.stopped_reason, rows_upserted=upserted, normalize_failed=failed,
         )
-        logger.log(
-            logging.ERROR if result.broken else logging.INFO,
-            "손익계산서 동기화 %s tickers=%d skipped_current=%d api_attempt=%d api_fail=%d "
-            "rows_received=%d rows_upserted=%d chunks_ok=%d chunks_fail=%d",
-            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_attempted,
-            result.api_calls_failed, result.rows_received, result.rows_upserted,
-            result.chunks_committed, result.chunks_failed,
-        )
+        logger.log(logging.ERROR if result.broken else logging.INFO, "손익계산서 동기화(DART) %s", result)
         return result
 
-    def _load_targets(self) -> list[tuple[int, str]]:
-        """active KR_STOCK의 (ticker_id, code) 목록을 짧은 세션에서 추출."""
+    def _load_universe(self) -> dict[str, int]:
+        """활성 KR_STOCK 보통주(우선주·스팩 제외) 종목코드 → ticker_id."""
         with self._database.session_scope() as session:
-            tickers = TickerRepository(session).find_by_data_source(DataSource.PYKRX)
-            return [
-                (t.id, t.ticker)
-                for t in tickers
-                if t.asset_type == AssetType.KR_STOCK and t.active and t.id is not None
+            tickers = TickerRepository(session).find_by_asset_type(AssetType.KR_STOCK)
+            codes = set(screening_universe(tickers))
+            return {t.ticker: t.id for t in tickers if t.ticker in codes and t.id is not None}
+
+    def _normalize(self, stock_code: str, ticker_id: int, years: list[int]) -> int:
+        """한 종목의 원본 → 손익계산서 UPSERT 후 행 수. corp_code 매핑 실패면 0."""
+        corp_code = self._client.corp_code_of(stock_code)
+        if corp_code is None:
+            return 0
+        with self._database.session_scope() as session:
+            annuals = StockAnnualFinancialRepository(session).find_by_tickers([ticker_id]).get(ticker_id, [])
+            settled = [a for a in annuals if a.stlm_dt is not None]
+            calendar = FiscalCalendar.from_settlement(settled[-1].fiscal_year, settled[-1].stlm_dt) if settled else FiscalCalendar()
+            reports = DartRawReportRepository(session).find_financials(corp_code, years)
+            entities = [
+                StockIncomeStatement(
+                    ticker_id=ticker_id, period_type=period, stac_yymm=v.stac_yymm,
+                    sale_account=v.sale_account, sale_cost=v.sale_cost, sale_totl_prfi=v.sale_totl_prfi,
+                    bsop_prti=v.bsop_prti, op_prfi=v.op_prfi, thtr_ntin=v.thtr_ntin,
+                )
+                for v in reports_to_values(reports, calendar)
+                for period in v.period_types
             ]
-
-    def _latest_by_ticker(self, period_type: str) -> dict[int, str]:
-        with self._database.session_scope() as session:
-            return StockIncomeStatementRepository(session).latest_stac_yymm_by_ticker(period_type)
-
-    def _commit_chunk(self, entities: list[StockIncomeStatement]) -> tuple[int, bool]:
-        """청크를 독립 트랜잭션으로 커밋. (반영 행 수, 성공 여부)."""
-        try:
-            with self._database.session_scope() as session:
-                StockIncomeStatementRepository(session).bulk_upsert(entities)
-            return len(entities), True
-        except Exception:
-            logger.exception("손익계산서 청크 커밋 실패 (rows=%d)", len(entities))
-            return 0, False
-
-
-def _to_entities(ticker_id: int, rows: list[IncomeStatementRow]) -> list[StockIncomeStatement]:
-    return [
-        StockIncomeStatement(
-            ticker_id=ticker_id,
-            period_type=r.period_type,
-            stac_yymm=r.stac_yymm,
-            sale_account=r.sale_account,
-            sale_cost=r.sale_cost,
-            sale_totl_prfi=r.sale_totl_prfi,
-            bsop_prti=r.bsop_prti,
-            op_prfi=r.op_prfi,
-            thtr_ntin=r.thtr_ntin,
-        )
-        for r in rows
-    ]
-
-
-def _latest_expected_quarter_stac_yymm(today: date) -> str:
-    """가장 최근 제출 마감이 지난 분기 보고서의 결산년월(YYYYMM) — 분기 증분 가드 기준.
-
-    treasury `_latest_reprt_period`와 동일 마감 매핑(결산일+45/90일+buffer):
-    - 4/8~5/21: 전년말(YYYY-1 12) / 5/22~8/21: 당년 Q1(YYYY 03)
-    - 8/22~11/21: 반기(YYYY 06) / 11/22~: Q3(YYYY 09) / 그 외: 전년 Q3(YYYY-1 09)
-    """
-    y = today.year
-    if today >= date(y, 11, 22):
-        return f"{y}09"
-    if today >= date(y, 8, 22):
-        return f"{y}06"
-    if today >= date(y, 5, 22):
-        return f"{y}03"
-    if today >= date(y, 4, 8):
-        return f"{y - 1}12"
-    return f"{y - 1}09"
-
-
-def _latest_expected_annual_stac_yymm(today: date) -> str:
-    """가장 최근 제출 마감이 지난 사업보고서(연간)의 결산년월(YYYYMM) — 연간 증분 가드 기준.
-
-    사업보고서 마감(12월 결산 기준 3/31 + buffer) 후 전년 연간(YYYY-1 12)이 확정.
-    그 전이면 전전년(YYYY-2 12).
-    """
-    y = today.year
-    if today >= date(y, 4, 8):
-        return f"{y - 1}12"
-    return f"{y - 2}12"
+            StockIncomeStatementRepository(session).bulk_upsert(entities)
+            return len(entities)

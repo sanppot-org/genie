@@ -46,8 +46,8 @@ def test_raw_report_upsert_overwrites_and_keys(session: Session) -> None:
     repo.upsert(_raw("000", [{"se": "주당 현금배당금(원)"}], T2))
 
     keys = repo.find_keys("00126380")
-    assert keys[("alotMatter", 2024, "")][0] == "000"
-    assert keys[("alotMatter", 2024, "")][1].replace(tzinfo=UTC) == T2
+    assert keys[("alotMatter", 2024, "11011", "")][0] == "000"
+    assert keys[("alotMatter", 2024, "11011", "")][1].replace(tzinfo=UTC) == T2
     assert repo.find_by_corp("00126380")[0].payload == [{"se": "주당 현금배당금(원)"}]
     assert repo.count_fetched_since(T2 - timedelta(seconds=1)) == 1
 

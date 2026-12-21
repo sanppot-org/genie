@@ -334,11 +334,12 @@ class StockCancellationEvent(Base, TimestampMixin):
 
 
 class StockIncomeStatement(Base, TimestampMixin):
-    """KIS 국내주식 손익계산서 — 결산기별 매출/영업이익/순이익 시계열.
+    """국내주식 손익계산서 — 결산기별 매출/영업이익/순이익 시계열.
 
     KR_STOCK 대상. period_type(ANNUAL/QUARTER) × stac_yymm(결산년월)별 1 row.
-    금액 단위 = 억원(KIS 원본). 적자는 음수, 미제공/결측은 NULL.
-    분기(QUARTER)는 KIS 원본 그대로 연단위 누적합산 저장 — 단일분기 환산은 조회 레이어 파생.
+    금액 단위 = 억원. 적자는 음수, 미제공/결측은 NULL. 출처: ~2026-06 KIS, 이후 DART 정기보고서
+    (`dart_income_statement` — op_prfi는 DART에선 경상이익 대신 법인세비용차감전순이익).
+    분기(QUARTER)는 회계연도 누적값 저장 — 단일분기 환산은 조회 레이어 파생.
     동일 (ticker_id, period_type, stac_yymm) 재호출 시 UPSERT(실적 정정 반영).
     """
 

@@ -14,13 +14,13 @@ from datetime import date
 from decimal import Decimal
 import logging
 
+from src.constants import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.database.models import StockDailyCandle, StockFundamental, Ticker
 from src.database.stock_daily_candle_repository import StockDailyCandleRepository
 from src.database.stock_fundamental_repository import StockFundamentalRepository
 from src.database.stock_income_statement_repository import StockIncomeStatementRepository
 from src.database.ticker_repository import TickerRepository
 from src.providers.kis_estimate_client import KisEstimateClient
-from src.providers.kis_income_statement_client import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.service.exceptions import ExceptionCode, GenieError
 
 logger = logging.getLogger(__name__)
