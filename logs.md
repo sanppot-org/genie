@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-21: 손익계산서 동기화가 KIS OPSQ0001로 전종목 헛호출(5,544회) 후 "완료"로 끝남
+
+- **원인**: 코드 아닌 KIS 측 거부. 로컬에서 같은 앱키로 재현 — 현재가는 정상, `finance/income-statement`(FHKST66430200)·`balance-sheet`는 `OPSQ0001 호출 전처리 오류`, `financial-ratio`·`profit-ratio`·`growth-ratio`는 HTTP 404. 파라미터 대/소문자·시장코드(J/UN)·`tr_cont`·Content-Type·연간/분기·종목을 바꿔도 동일, URL·tr_id·파라미터는 KIS 공식 샘플(open-trading-api master)과 일치. 다른 사용자 공개 저장소도 2026-11-21부터 같은 증상으로 DART로 우회.
+- **해결**: 손익계산서·재무비율 sync가 호출 **연속 20회 실패** 시 외부 API 장애로 보고 중단(`aborted`) — 전종목 헛호출 방지, 그 전 성공분은 커밋. 중단/전부 실패 시 요약 로그를 ERROR로, Slack 알림에 "연속 실패로 중단" 추가.
+- **주의**: 복구는 KIS 문의 또는 DART 전환(별도 작업). 자료 없는 종목처럼 띄엄띄엄 실패하는 경우는 성공 시 카운터가 리셋돼 중단되지 않는다.
+
 ## 2026-12-16: 스케줄 task를 수동 실행했더니 "완료" 로그만 찍히고 DB에 커밋되지 않음
 
 - **원인**: `ApplicationContainer()` 생성 시 wiring이 `src.scheduled_tasks.tasks`의 모듈 속성을 주입 래퍼로 바꿔치기한다. 이 래퍼는 `@db_scoped` **바깥**에서 의존성을 해석하므로, 서비스·리포지토리가 스코프 토큰 없이 만들어져 레거시 `get_session()`을 잡는다 → `@db_scoped`는 커밋할 세션이 없고 레거시 세션은 커밋 없이 버려진다. 컨테이너 생성 **후** `tasks.sync_kr_stock_dividends()`를 부른 일회성 스크립트에서 발생(`upserted=1727` 로그, 실제 변경 0 — 행 `xmin`으로 확인). 로컬 재현: 주입 시점 스코프 토큰이 wiring 후 참조는 `None`, wiring 전 참조는 설정됨.

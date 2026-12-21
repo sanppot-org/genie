@@ -4,7 +4,7 @@
 - KIS API 호출 루프를 **DB 트랜잭션 밖**에서 수행하고, **청크 단위로 독립 session_scope**를
   열어 커밋 → 장기 idle-in-transaction / QueuePool 고갈 회피.
 - 증분 가드: 이미 최신 사업보고서(연간)를 커버한 종목은 skip(정상 cron 호출량 감소). 백필은 skip_current=False.
-- best-effort: 종목별 API 실패는 카운트 후 진행.
+- best-effort: 종목별 API 실패는 카운트 후 진행. 단 호출이 연속 N회 실패하면 외부 API 장애로 보고 중단.
 """
 
 from dataclasses import dataclass
@@ -34,6 +34,12 @@ class FinancialRatioSyncResult:
     rows_upserted: int         # 커밋 성공 청크의 행 수
     chunks_committed: int      # 커밋 성공 청크 수
     chunks_failed: int         # 커밋 실패 청크 수
+    aborted: bool = False      # 연속 실패로 중단했는지
+
+    @property
+    def broken(self) -> bool:
+        """외부 API 장애로 볼 결과 — 연속 실패로 중단했거나 시도한 호출이 전부 실패."""
+        return self.aborted or (self.api_calls_attempted > 0 and self.api_calls_failed == self.api_calls_attempted)
 
 
 class FinancialRatioSyncService:
@@ -44,10 +50,12 @@ class FinancialRatioSyncService:
             database: Database,
             kis_client: KisFinancialRatioClient,
             chunk_size: int = 200,
+            max_consecutive_failures: int = 20,
     ) -> None:
         self._database = database
         self._kis = kis_client
         self._chunk_size = chunk_size  # 호출 간격은 HantuBaseAPI 공용 속도 제한기가 맞춘다
+        self._max_consecutive_failures = max_consecutive_failures
 
     def sync(self, skip_current: bool = True, now: date | None = None) -> FinancialRatioSyncResult:
         """active KR_STOCK 전종목 재무비율(연간) 동기화.
@@ -70,6 +78,8 @@ class FinancialRatioSyncService:
         rows_upserted = 0
         chunks_committed = 0
         chunks_failed = 0
+        consecutive_failed = 0
+        aborted = False
 
         for ticker_id, code in targets:
             ticker_count += 1
@@ -84,7 +94,13 @@ class FinancialRatioSyncService:
             except Exception as e:
                 logger.warning("재무비율 조회 실패 ticker=%s: %s", code, e)
                 api_calls_failed += 1
+                consecutive_failed += 1
+                if consecutive_failed >= self._max_consecutive_failures:
+                    logger.error("재무비율 조회가 연속 %d회 실패 — 외부 API 장애로 보고 중단 (마지막 ticker=%s)", consecutive_failed, code)
+                    aborted = True
+                    break
                 continue
+            consecutive_failed = 0
             rows_received += len(rows)
             buffer.extend(_to_entities(ticker_id, rows))
 
@@ -110,11 +126,13 @@ class FinancialRatioSyncService:
             rows_upserted=rows_upserted,
             chunks_committed=chunks_committed,
             chunks_failed=chunks_failed,
+            aborted=aborted,
         )
-        logger.info(
-            "재무비율 동기화 완료 tickers=%d skipped_current=%d api_attempt=%d api_fail=%d "
+        logger.log(
+            logging.ERROR if result.broken else logging.INFO,
+            "재무비율 동기화 %s tickers=%d skipped_current=%d api_attempt=%d api_fail=%d "
             "rows_received=%d rows_upserted=%d chunks_ok=%d chunks_fail=%d",
-            result.ticker_count, result.skipped_current, result.api_calls_attempted,
+            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_attempted,
             result.api_calls_failed, result.rows_received, result.rows_upserted,
             result.chunks_committed, result.chunks_failed,
         )

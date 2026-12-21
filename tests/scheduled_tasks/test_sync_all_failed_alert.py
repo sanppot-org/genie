@@ -6,10 +6,10 @@ from src.scheduled_tasks.tasks import sync_kr_stock_income_statements
 from src.service.income_statement_sync_service import IncomeStatementSyncResult
 
 
-def _result(attempted: int, failed: int) -> IncomeStatementSyncResult:
+def _result(attempted: int, failed: int, aborted: bool = False) -> IncomeStatementSyncResult:
     return IncomeStatementSyncResult(
         ticker_count=2771, skipped_current=0, api_calls_attempted=attempted, api_calls_failed=failed,
-        rows_received=0, rows_upserted=0, chunks_committed=0, chunks_failed=0,
+        rows_received=0, rows_upserted=0, chunks_committed=0, chunks_failed=0, aborted=aborted,
     )
 
 
@@ -32,3 +32,10 @@ def test_all_calls_failed_sends_alert() -> None:
 def test_partial_failure_or_nothing_attempted_is_silent() -> None:
     assert not _run(_result(attempted=5542, failed=20)).send_status.called
     assert not _run(_result(attempted=0, failed=0)).send_status.called
+
+
+def test_aborted_after_partial_success_sends_alert() -> None:
+    slack = _run(_result(attempted=120, failed=25, aborted=True))
+
+    slack.send_status.assert_called_once()
+    assert "연속 실패로 중단" in slack.send_status.call_args[0][0]
