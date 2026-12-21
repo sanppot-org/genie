@@ -1,7 +1,7 @@
 """KIS 재무비율 wrapper — 결산기별 ROE/성장률/부채비율 등 추출.
 
 HantuDomesticAPI(`financial_ratio`)를 wrap해 결산기별 행 리스트로 정규화한다.
-KisIncomeStatementClient의 best-effort 패턴(네트워크 오류·rate limit retry / 그 외 전파)을 따른다.
+KIS 클라이언트 공통 best-effort 패턴(네트워크 오류·rate limit retry / 그 외 전파)을 따른다.
 
 값은 스케일 없는 % 또는 원 그대로(예: roe_val="17.07" → 17.07). 연간만 수집한다.
 성장률은 음수 가능하며 적자지속/흑자전환/적자전환 등 특수값은 "0"으로 와 그대로 0.0이 된다.

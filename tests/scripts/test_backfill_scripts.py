@@ -97,7 +97,7 @@ def test_백필_스크립트는_일자별로_커밋한다(
 _DART_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "dart"
 
 
-def _samsung_fetch(endpoint: str, corp_code: str, year: int, fs_div: str | None = None) -> DartResponse:
+def _samsung_fetch(endpoint: str, corp_code: str, year: int, fs_div: str | None = None, reprt_code: str = "11011") -> DartResponse:
     name = {ENDPOINT_FINANCIALS: "fnltt_cfs", ENDPOINT_DIVIDENDS: "alot", ENDPOINT_SHARES: "stock"}[endpoint]
     return DartResponse("000", "", json.loads((_DART_FIXTURES / f"005930_2024_{name}.json").read_text()))
 

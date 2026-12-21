@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from src.constants import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.database.models import StockDailyCandle, StockFundamental, StockIncomeStatement
 from src.providers.kis_estimate_client import EstimatePointData
-from src.providers.kis_income_statement_client import PERIOD_ANNUAL, PERIOD_QUARTER
 from src.service.income_statement_service import IncomeStatementService
 
 

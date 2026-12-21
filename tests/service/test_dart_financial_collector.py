@@ -53,18 +53,18 @@ def test_years_below_min_dropped_and_refresh_refetches(collector):
 
 
 def test_falls_back_to_ofs_when_cfs_is_013(db, collector, client):
-    client.fetch.side_effect = lambda endpoint, corp, year, fs_div=None: NO_DATA if fs_div == "CFS" else OK
+    client.fetch.side_effect = lambda endpoint, corp, year, fs_div=None, reprt_code="11011": NO_DATA if fs_div == "CFS" else OK
     r = collector.collect(["005930"], [2023, 2024], 1000, now=NOW)
     assert _fs_divs(client) == ["CFS", "OFS", "CFS", "OFS"]
     assert r.saved == 8
     with db.session_scope() as s:
         keys = DartRawReportRepository(s).find_keys("0005930")
-    assert keys[(ENDPOINT_FINANCIALS, 2023, "CFS")][0] == "013" and keys[(ENDPOINT_FINANCIALS, 2023, "OFS")][0] == "000"
+    assert keys[(ENDPOINT_FINANCIALS, 2023, "11011", "CFS")][0] == "013" and keys[(ENDPOINT_FINANCIALS, 2023, "11011", "OFS")][0] == "000"
 
 
 def test_tries_cfs_first_every_year_after_ofs_fallback(collector, client):
     # 2015만 CFS 013, 2016부터 연결 제출 → 같은 실행의 다음 연도도, 다음 실행도 OFS 성공에 끌려가지 않고 CFS로 받는다
-    client.fetch.side_effect = lambda endpoint, corp, year, fs_div=None: NO_DATA if (year, fs_div) == (2015, "CFS") else OK
+    client.fetch.side_effect = lambda endpoint, corp, year, fs_div=None, reprt_code="11011": NO_DATA if (year, fs_div) == (2015, "CFS") else OK
     collector.collect(["005930"], [2015, 2016, 2017], 1000, now=NOW)
     collector.collect(["005930"], [2018], 1000, now=NOW)
     assert _fs_divs(client) == ["CFS", "OFS", "CFS", "CFS", "CFS"]

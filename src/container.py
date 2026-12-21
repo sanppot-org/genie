@@ -38,7 +38,6 @@ from src.providers.hantu_candle_client import HantuDomesticCandleClient
 from src.providers.kis_company_client import KisCompanyClient
 from src.providers.kis_estimate_client import KisEstimateClient
 from src.providers.kis_financial_ratio_client import KisFinancialRatioClient
-from src.providers.kis_income_statement_client import KisIncomeStatementClient
 from src.providers.pykrx_daily_candle_client import PykrxDailyCandleClient
 from src.providers.pykrx_fundamental_client import PykrxFundamentalClient
 from src.providers.pykrx_ticker_client import PykrxTickerClient
@@ -312,13 +311,13 @@ class ApplicationContainer(containers.DeclarativeContainer):
         database=database,
         client=dart_company_client,
     )
-    kis_income_statement_client = providers.Singleton(KisIncomeStatementClient, hantu_domestic_api)
     kis_financial_ratio_client = providers.Singleton(KisFinancialRatioClient, hantu_domestic_api)
     kis_estimate_client = providers.Singleton(KisEstimateClient, hantu_domestic_api)
     income_statement_sync_service = providers.Factory(
         IncomeStatementSyncService,
         database=database,
-        kis_client=kis_income_statement_client,
+        collector=dart_financial_collector,
+        client=dart_financial_client,
     )
     financial_ratio_sync_service = providers.Factory(
         FinancialRatioSyncService,

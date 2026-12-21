@@ -33,6 +33,9 @@ ENDPOINT_FINANCIALS = "fnlttSinglAcntAll"
 ENDPOINT_DIVIDENDS = "alotMatter"
 ENDPOINT_SHARES = "stockTotqySttus"
 REPRT_ANNUAL = "11011"
+REPRT_Q1 = "11013"
+REPRT_HALF = "11012"
+REPRT_Q3 = "11014"
 DART_MIN_YEAR = 2015
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
@@ -102,14 +105,14 @@ class DartFinancialClient:
         return str(code) if code else None
 
     def fetch(
-            self, endpoint: str, corp_code: str, bsns_year: int, fs_div: str | None = None,
+            self, endpoint: str, corp_code: str, bsns_year: int, fs_div: str | None = None, reprt_code: str = REPRT_ANNUAL,
     ) -> DartResponse:
-        """사업보고서(11011) 원본 조회. 재무제표(`fs_div`)는 SCE(자본변동표) 행을 제거한다."""
+        """정기보고서 원본 조회(기본 사업보고서 11011, 분기·반기는 재무제표만 쓴다). 재무제표(`fs_div`)는 SCE(자본변동표) 행을 제거한다."""
         params: dict[str, str | int] = {
             "crtfc_key": self._api_key,
             "corp_code": corp_code,
             "bsns_year": bsns_year,
-            "reprt_code": REPRT_ANNUAL,
+            "reprt_code": reprt_code,
         }
         if fs_div is not None:
             params["fs_div"] = fs_div

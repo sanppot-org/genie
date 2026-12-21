@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from src.database.models import DartRawReport
+from src.providers.dart_financial_client import ENDPOINT_FINANCIALS
 
 _PK_COLUMNS = ["corp_code", "endpoint", "bsns_year", "reprt_code", "fs_div"]
 _UPDATE_COLUMNS = ("stock_code", "status", "payload", "fetched_at")
@@ -18,14 +19,22 @@ class DartRawReportRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def find_keys(self, corp_code: str) -> dict[tuple[str, int, str], tuple[str, datetime]]:
-        """corp_code의 캐시 키 (endpoint, bsns_year, fs_div) → (status, fetched_at)."""
+    def find_keys(self, corp_code: str) -> dict[tuple[str, int, str, str], tuple[str, datetime]]:
+        """corp_code의 캐시 키 (endpoint, bsns_year, reprt_code, fs_div) → (status, fetched_at)."""
         rows = self.session.execute(
             select(
-                DartRawReport.endpoint, DartRawReport.bsns_year, DartRawReport.fs_div, DartRawReport.status, DartRawReport.fetched_at
+                DartRawReport.endpoint, DartRawReport.bsns_year, DartRawReport.reprt_code, DartRawReport.fs_div,
+                DartRawReport.status, DartRawReport.fetched_at,
             ).where(DartRawReport.corp_code == corp_code)
         ).all()
-        return {(r.endpoint, r.bsns_year, r.fs_div): (r.status, r.fetched_at) for r in rows}
+        return {(r.endpoint, r.bsns_year, r.reprt_code, r.fs_div): (r.status, r.fetched_at) for r in rows}
+
+    def find_financials(self, corp_code: str, years: list[int] | None = None) -> list[DartRawReport]:
+        """corp_code의 재무제표(fnlttSinglAcntAll) 원본 — 전 보고서 코드. years 지정 시 해당 사업연도만."""
+        stmt = select(DartRawReport).where(DartRawReport.corp_code == corp_code, DartRawReport.endpoint == ENDPOINT_FINANCIALS)
+        if years is not None:
+            stmt = stmt.where(DartRawReport.bsns_year.in_(years))
+        return list(self.session.scalars(stmt.order_by(DartRawReport.bsns_year, DartRawReport.reprt_code, DartRawReport.fs_div)))
 
     def find_by_corp(self, corp_code: str) -> list[DartRawReport]:
         """corp_code의 원본 응답 전체 (endpoint, bsns_year, fs_div 정렬)."""
