@@ -17,6 +17,7 @@
   1. `git fetch --tags` → 태그 체크아웃 → `config` 서브모듈 업데이트
   2. 서버에서 `web/` 빌드 (`NEXT_PUBLIC_API_BASE_URL=""` + `pnpm build` → `web/out/`) → `/var/www/genie/`로 복사
   3. 백엔드 `deploy.sh` 실행 (uv sync + alembic + `genie.service` 설치 + restart, 실패 시 롤백)
+- 앱의 #genie-status 실패·오류 알림(`SlackClient.send_status`)은 선택 환경변수 `ORCA_ALERT_WEBHOOK_URL`이 있으면 그 주소로도 `{"source":"genie","text":..,"at":<KST ISO>}`를 POST한다(5초 타임아웃, 실패 시 WARNING 로그만). 비밀값이라 저장소·`config/`에 넣지 말고 arm의 `/home/ubuntu/.config/genie/secrets.env`(`genie.service`의 `EnvironmentFile`, 권한 600)에만 둔다.
 - 슬랙(`SLACK_WEBHOOK_URL_GENIE_STATUS`)으로 배포 시작·성공·실패를 알린다. 태그 하나는 한 번만 시도한다(실패하면 고쳐서 새 태그).
 - 안전장치: 태그의 `genie.service`가 `/home/ubuntu/genie-app`을 가리키지 않으면 배포하지 않는다.
 - 로그: `journalctl -u genie-autodeploy` / 스크립트·유닛은 `sandropark/infra`의 `infra/servers/arm/genie-autodeploy/`

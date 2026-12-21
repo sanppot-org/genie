@@ -243,3 +243,65 @@ class TestSendMessage:
 
             # Then
             assert mock_post.call_count == 2
+
+
+def _fail_only(failing_url):
+    """지정한 url로의 POST만 ConnectionError를 던지는 requests.post side_effect"""
+    import requests
+
+    def post(url, **_: object):
+        if url == failing_url:
+            raise requests.exceptions.ConnectionError("down")
+        return Mock()
+
+    return post
+
+
+class TestSendStatusOrcaMirror:
+    """send_status()의 Orca 웹훅 미러링 테스트"""
+
+    STATUS_URL = "https://hooks.slack.com/status"
+    ORCA_URL = "https://orca.example/alert"
+
+    def _client(self, orca_url):
+        config = SlackConfig.model_construct(status_url=self.STATUS_URL, orca_alert_url=orca_url)
+        return SlackClient(config)
+
+    def test_mirrors_failure_to_orca_and_survives_orca_errors(self):
+        """Slack과 같은 본문을 Orca로도 보내고, Orca가 실패해도 예외 없이 WARNING만 남긴다"""
+        client = self._client(self.ORCA_URL)
+        with patch("src.common.slack.client.requests.post") as mock_post:
+            client.send_status("배당 동기화 실패: boom")
+
+            assert mock_post.call_count == 2
+            orca_call = next(c for c in mock_post.call_args_list if c.args[0] == self.ORCA_URL)
+            payload = orca_call.kwargs["json"]
+            assert payload["source"] == "genie"
+            assert payload["text"] == "배당 동기화 실패: boom"
+            assert datetime.fromisoformat(payload["at"]).utcoffset().total_seconds() == 9 * 3600
+            assert orca_call.kwargs["timeout"] == 5
+
+            mock_post.reset_mock()
+            mock_post.side_effect = _fail_only(self.ORCA_URL)
+            with patch("src.common.slack.client.logger") as mock_logger:
+                client.send_status("실패")
+            mock_logger.warning.assert_called_once()
+
+    def test_orca_is_sent_even_when_slack_fails(self):
+        """Slack 전송이 재시도 끝에 실패해도 Orca 전송은 독립적으로 시도된다"""
+        from tenacity import RetryError
+
+        client = self._client(self.ORCA_URL)
+        with patch("src.common.slack.client.requests.post") as mock_post, patch("src.common.slack.client.SlackClient._send_message.retry.sleep"):
+            mock_post.side_effect = _fail_only(self.STATUS_URL)
+            with pytest.raises(RetryError):
+                client.send_status("실패")
+            assert any(c.args[0] == self.ORCA_URL for c in mock_post.call_args_list)
+
+    def test_no_orca_call_when_unset(self):
+        """ORCA_ALERT_WEBHOOK_URL 미설정 시 Slack만 보낸다"""
+        client = self._client(None)
+        with patch("src.common.slack.client.requests.post") as mock_post:
+            client.send_status("실패")
+            mock_post.assert_called_once()
+            assert mock_post.call_args.args[0] == self.STATUS_URL

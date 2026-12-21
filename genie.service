@@ -11,6 +11,8 @@ Environment="PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="ENV_PROFILE=prod"
 # arm OS 시간대는 UTC — APScheduler가 OS 시간대를 따르므로 KST를 명시
 Environment="TZ=Asia/Seoul"
+# 저장소 밖 비밀 환경변수(선택). 예: ORCA_ALERT_WEBHOOK_URL — 파일이 없으면 무시('-')
+EnvironmentFile=-/home/ubuntu/.config/genie/secrets.env
 ExecStart=/usr/bin/env bash -c 'cd /home/ubuntu/genie-app && uv run uvicorn app:app --host 0.0.0.0 --port 8000'
 Restart=always
 RestartSec=10
