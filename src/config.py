@@ -124,6 +124,8 @@ class SlackConfig(BaseSettings):
     debug_url: str = Field(..., min_length=1, description="Slack 디버그 url", alias="SLACK_WEBHOOK_URL_GENIE_DEBUG")
     status_url: str = Field(..., min_length=1, description="Slack 에러 url", alias="SLACK_WEBHOOK_URL_GENIE_STATUS")
     report_url: str = Field(..., min_length=1, description="Slack 리포트 url", alias="SLACK_WEBHOOK_URL_REPORT")
+    # 비밀값: 저장소·config 서브모듈에 두지 말고 프로세스 환경변수로만 주입 (docs/infra.md)
+    orca_alert_url: str | None = Field(default=None, description="실패 알림 미러링용 Orca 웹훅 url (optional)", alias="ORCA_ALERT_WEBHOOK_URL")
 
 
 class HealthcheckConfig(BaseSettings):

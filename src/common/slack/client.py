@@ -1,4 +1,5 @@
 from datetime import datetime
+import logging
 
 import requests
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -7,6 +8,10 @@ from src.common.slack.order_notification import OrderNotification
 from src.config import SlackConfig
 from src.constants import KST
 from src.strategy.order.execution_result import ExecutionResult
+
+logger = logging.getLogger(__name__)
+
+ORCA_ALERT_TIMEOUT_SECONDS = 5
 
 
 class SlackClient:
@@ -33,7 +38,25 @@ class SlackClient:
         self._send_message(self.config.debug_url, msg)
 
     def send_status(self, msg: str) -> None:
-        self._send_message(self.config.status_url, msg)
+        """#genie-status(실패·오류 알림) 전송. ORCA_ALERT_WEBHOOK_URL이 있으면 Orca로도 미러링한다.
+
+        Slack 전송이 예외를 던져도 Orca 전송은 시도되도록 finally에서 보낸다.
+        """
+        try:
+            self._send_message(self.config.status_url, msg)
+        finally:
+            self._send_orca_alert(msg)
+
+    def _send_orca_alert(self, msg: str) -> None:
+        url = self.config.orca_alert_url
+        if not url:
+            return
+        payload = {"source": "genie", "text": str(msg), "at": datetime.now(KST).isoformat()}
+        try:
+            response = requests.post(url, json=payload, timeout=ORCA_ALERT_TIMEOUT_SECONDS)
+            response.raise_for_status()
+        except Exception as e:  # 알림 미러링 실패가 호출자를 깨뜨리면 안 된다
+            logger.warning("Orca 알림 전송 실패: %s", type(e).__name__)
 
     def send_order_notification(self, result: ExecutionResult) -> None:
         """
