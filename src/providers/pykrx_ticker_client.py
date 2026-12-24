@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 import pandas as pd
 from pykrx import stock
 from pykrx.website.comm import get_auth_session
+from pykrx.website.krx.market.wrap import get_market_ticker_and_name
 from tenacity import (
     before_sleep_log,
     retry,
@@ -69,21 +70,21 @@ def ensure_krx_login() -> None:
 
 @dataclass(frozen=True)
 class PykrxTickerInfo:
-    """pykrx에서 가져온 종목 메타데이터."""
+    """pykrx에서 가져온 종목 메타데이터. 이름을 얻지 못하면 `name`은 빈 문자열이다."""
 
     ticker: str
     name: str
     asset_type: AssetType
 
     def to_entity(self) -> Ticker:
-        """SQLAlchemy Ticker 엔티티로 변환. data_source는 PYKRX 고정.
+        """SQLAlchemy Ticker 엔티티로 변환. data_source는 PYKRX 고정. 이름이 없으면 종목코드로 대신한다.
 
         `active`는 명시적으로 설정하지 않는다 — 모델 기본값(True)에 맡긴다.
         sync 로직(후속)이 기존 엔티티의 active를 보존할지 판단한다.
         """
         return Ticker(
             ticker=self.ticker,
-            name=self.name,
+            name=self.name or self.ticker,
             asset_type=self.asset_type,
             data_source=DataSource.PYKRX.value,
         )
@@ -115,17 +116,14 @@ class PykrxTickerClient:
         seen: set[str] = set()
         for market in _STOCK_MARKETS:
             tickers: list[str] = stock.get_market_ticker_list(yyyymmdd, market=market)
-            for ticker in tickers:
-                if ticker in seen:
-                    continue
-                seen.add(ticker)
-                results.append(
-                    PykrxTickerInfo(
-                        ticker=ticker,
-                        name=_coerce_name(stock.get_market_ticker_name(ticker)),
-                        asset_type=AssetType.KR_STOCK,
-                    )
-                )
+            names = {ticker: _coerce_name(stock.get_market_ticker_name(ticker)) for ticker in tickers if ticker not in seen}
+            seen.update(names)
+            if not all(names.values()):
+                # pykrx의 종목명 캐시는 프로세스 수명 동안 갱신되지 않아 앱 시작 후 상장된 종목을 모른다.
+                # 매번 새로 조회하는 시세 목록 응답의 이름으로 보완한다 (실패 시 빈 DataFrame → 빈 이름 유지).
+                listing = get_market_ticker_and_name(yyyymmdd or stock.get_nearest_business_day_in_a_week(), market)
+                names = {ticker: name or _coerce_name(listing.get(ticker)) for ticker, name in names.items()}
+            results.extend(PykrxTickerInfo(ticker=ticker, name=name, asset_type=AssetType.KR_STOCK) for ticker, name in names.items())
         return results
 
     @staticmethod
@@ -207,15 +205,12 @@ def _coerce_name(name: object) -> str:
     `df.loc[ticker, "종목명"]`이 스칼라가 아닌 `pandas.Series`를 반환한다.
     이 경우 첫 값을 취해 DB adapt 실패(`can't adapt type 'Series'`)를 방지한다.
 
-    빈 Series나 결측(NaN/None)은 빈 문자열로 정규화한다. `str(nan)`이
-    `"nan"` 문자열로 DB에 저장되는 silent corruption을 막기 위함이다.
+    그 외 문자열이 아닌 값(NaN/None, pykrx가 내부 예외를 삼키고 돌려주는 빈 DataFrame)은
+    빈 문자열로 정규화한다. `str()` 결과가 이름으로 DB에 저장되는 silent corruption을 막기 위함이다.
     """
     if isinstance(name, pd.Series):
         name = name.iloc[0] if not name.empty else None
-    # None 또는 NaN(float, self-inequality) → 빈 문자열. `str(nan)` 저장 방지.
-    if name is None or (isinstance(name, float) and name != name):
-        return ""
-    return str(name)
+    return name.strip() if isinstance(name, str) else ""
 
 
 def _to_yyyymmdd(base_date: date | None) -> str | None:

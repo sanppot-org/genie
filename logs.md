@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-24: 신규 상장 종목명이 "Empty DataFrame\nColumns: []\nIndex: []"로 저장
+
+- **원인**: pykrx `StockTicker`(종목명 조회)는 싱글톤이라 **앱 시작 후 상장된 종목을 모른다** → `get()`이 None → `s["종목"]` TypeError를 `dataframe_empty_handler`가 삼키고 빈 DataFrame 반환 → `_coerce_name`이 `str()`로 저장. 종목 목록은 매번 새로 조회해 티커만 정상 추가됐다(0159M0·0158J0). 로그의 "--- Logging error ---"는 같은 핸들러의 잘못된 `logging.info(args, kwargs)` 호출 탓.
+- **해결**: 문자열이 아닌 이름은 빈 값으로 정규화하고, 빈 이름은 시세 목록 응답(`get_market_ticker_and_name`)의 종목명으로 보완. 그래도 없으면 기존 이름 유지(신규는 종목코드) + WARNING.
+- **주의**: ① 잘못 저장된 row는 다음 동기화의 이름 변경 경로로 교정된다. ② 재시작 전까지 pykrx의 "--- Logging error ---"는 계속 찍힌다(무해). ③ ETF 목록(`EtxTicker`)도 싱글톤이라 **신규 ETF 추가·상폐 반영은 앱 재시작 후에야** 된다 — 미수정.
+
 ## 2026-12-21: 손익계산서 동기화가 KIS OPSQ0001로 전종목 헛호출(5,544회) 후 "완료"로 끝남
 
 - **원인**: 코드 아닌 KIS 측 거부. 로컬에서 같은 앱키로 재현 — 현재가는 정상, `finance/income-statement`(FHKST66430200)·`balance-sheet`는 `OPSQ0001 호출 전처리 오류`, `financial-ratio`·`profit-ratio`·`growth-ratio`는 HTTP 404. 파라미터 대/소문자·시장코드(J/UN)·`tr_cont`·Content-Type·연간/분기·종목을 바꿔도 동일, URL·tr_id·파라미터는 KIS 공식 샘플(open-trading-api master)과 일치. 다른 사용자 공개 저장소도 2026-11-21부터 같은 증상으로 DART로 우회.
