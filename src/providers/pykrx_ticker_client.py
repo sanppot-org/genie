@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 import pandas as pd
 from pykrx import stock
 from pykrx.website.comm import get_auth_session
+from pykrx.website.krx.etx.core import ETF_전종목기본종목
 from pykrx.website.krx.market.wrap import get_market_ticker_and_name
 from tenacity import (
     before_sleep_log,
@@ -128,23 +129,23 @@ class PykrxTickerClient:
 
     @staticmethod
     def fetch_etf_tickers(base_date: date | None = None) -> list[PykrxTickerInfo]:
-        """ETF 종목 정보 조회."""
-        yyyymmdd = _to_yyyymmdd(base_date)
-        tickers: list[str] = stock.get_etf_ticker_list(yyyymmdd)
-        results: list[PykrxTickerInfo] = []
-        seen: set[str] = set()
-        for ticker in tickers:
-            if ticker in seen:
-                continue
-            seen.add(ticker)
-            results.append(
-                PykrxTickerInfo(
-                    ticker=ticker,
-                    name=_coerce_name(stock.get_etf_ticker_name(ticker)),
-                    asset_type=AssetType.KR_ETF,
-                )
-            )
-        return results
+        """ETF 종목 정보 조회. 목록을 얻지 못하면 빈 목록 대신 `EmptyPykrxResponseError`.
+
+        `stock.get_etf_ticker_list`는 프로세스 수명 동안 갱신되지 않는 캐시(`EtxTicker`)를 읽어
+        앱 시작 후의 상장·상폐를 모르므로, 같은 KRX 목록을 매번 직접 조회한다.
+        """
+        yyyymmdd = _to_yyyymmdd(base_date) or stock.get_nearest_business_day_in_a_week()
+        try:
+            df = ETF_전종목기본종목().fetch()[["ISU_SRT_CD", "ISU_ABBRV", "LIST_DD"]].replace("/", "", regex=True)
+            df = df[df["LIST_DD"] <= yyyymmdd].drop_duplicates("ISU_SRT_CD")
+        except (KeyError, TypeError, ValueError) as e:  # 빈 output·예상 밖 형식·JSON 아님
+            raise EmptyPykrxResponseError("KRX ETF listing is empty or malformed — possible KRX outage") from e
+        if df.empty:
+            raise EmptyPykrxResponseError("KRX ETF listing is empty — possible KRX outage")
+        return [
+            PykrxTickerInfo(ticker=ticker, name=_coerce_name(name), asset_type=AssetType.KR_ETF)
+            for ticker, name in zip(df["ISU_SRT_CD"], df["ISU_ABBRV"], strict=True)
+        ]
 
     @retry(
         stop=stop_after_attempt(3),

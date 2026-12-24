@@ -14,7 +14,7 @@ from src.database.models import Base, Ticker
 from src.database.ticker_repository import TickerRepository
 from src.providers.kis_company_client import KisCompanyClient, KisIndustryInfo
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, PykrxTickerClient, PykrxTickerInfo
-from src.service.ticker_sync_service import SyncResult, TickerSyncService
+from src.service.ticker_sync_service import MassDeactivationError, SyncResult, TickerSyncService
 
 
 @pytest.fixture
@@ -145,6 +145,29 @@ def test_sync_이름을_못_얻으면_기존_이름을_지키고_신규는_종�
     assert {t.ticker: t.name for t in test_session.query(Ticker).all()} == {"AAA": "에이", "BBB": "비", "CCC": "CCC"}
     warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert len(warned) == 1 and "AAA, CCC" in warned[0]
+
+
+def test_sync_목록이_비정상적으로_짧으면_아무것도_바꾸지_않고_실패한다(test_session: Session, noop_kis_client: MagicMock) -> None:
+    """ETF 응답만 잘려 와도(주식은 정상) 기존 ETF를 대량 비활성화하지 않는다. 소량 상폐는 그대로 반영한다."""
+    stocks = [f"S{i:03}" for i in range(300)]
+    etfs = [f"E{i:03}" for i in range(100)]
+    for code in stocks:
+        _seed_pykrx_ticker(test_session, code, code, active=True)
+    for code in etfs:
+        _seed_pykrx_ticker(test_session, code, code, active=True, asset_type=AssetType.KR_ETF)
+    test_session.commit()
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), noop_kis_client)
+
+    def listing(etf_count: int) -> list[PykrxTickerInfo]:
+        return [PykrxTickerInfo(c, c, AssetType.KR_STOCK) for c in [*stocks, "NEW"]] + [PykrxTickerInfo(c, c, AssetType.KR_ETF) for c in etfs[:etf_count]]
+
+    with patch.object(PykrxTickerClient, "fetch_all", return_value=listing(79)), pytest.raises(MassDeactivationError, match="KR_ETF"):
+        service.sync_pykrx()
+    assert test_session.query(Ticker).filter(Ticker.active.is_(True)).count() == 400
+    assert not test_session.new and not test_session.dirty
+
+    with patch.object(PykrxTickerClient, "fetch_all", return_value=listing(80)):
+        assert service.sync_pykrx().deactivated == 20
 
 
 def test_sync_inserts_all_when_db_empty(test_session: Session, noop_kis_client: MagicMock) -> None:
