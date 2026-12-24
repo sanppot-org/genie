@@ -93,6 +93,27 @@ class TestPykrxTickerClient:
             PykrxTickerInfo(ticker="0193L0", name="PLUS 삼성전자선물단일종목인버스2X", asset_type=AssetType.KR_ETF),
         ]
 
+    @pytest.mark.parametrize(
+        ("listing", "expected"),
+        [(pd.Series({"0159M0": "신규상장"}), "신규상장"), (pd.DataFrame(), "")],
+        ids=["목록_응답으로_보완", "보완도_실패"],
+    )
+    def test_앱_시작_후_상장된_종목명은_목록_응답으로_보완한다(self, listing: pd.Series | pd.DataFrame, expected: str) -> None:
+        """pykrx `StockTicker`는 프로세스 수명 동안 캐시돼 신규 상장 종목을 모르고, 이름 대신 빈 DataFrame을 돌려준다.
+
+        실제 pykrx 이름 조회 경로를 타서 "Empty DataFrame..." 문자열이 이름이 되지 않는지 확인한다.
+        """
+        with (
+            patch("pykrx.website.krx.market.ticker.StockTicker") as cached,
+            patch("src.providers.pykrx_ticker_client.stock.get_market_ticker_list", side_effect=lambda _, market: ["0159M0"] if market == "KOSDAQ" else []),
+            patch("src.providers.pykrx_ticker_client.get_market_ticker_and_name", return_value=listing) as mocked,
+        ):
+            cached.return_value.get.return_value = None
+            result = PykrxTickerClient().fetch_stock_tickers(base_date=date(2026, 12, 24))
+
+        assert result == [PykrxTickerInfo(ticker="0159M0", name=expected, asset_type=AssetType.KR_STOCK)]
+        mocked.assert_called_once_with("20261224", "KOSDAQ")
+
     def test_to_entity_maps_stock_info(self) -> None:
         """KR_STOCK PykrxTickerInfo가 Ticker 엔티티로 매핑된다."""
         info = PykrxTickerInfo(ticker="005930", name="삼성전자", asset_type=AssetType.KR_STOCK)

@@ -37,7 +37,7 @@ class TickerSyncService:
     set 기반 diff로 4가지 분기를 한 번에 처리:
     - 신규 (pykrx O, DB X) → INSERT
     - 사라짐 (pykrx X, DB O, active=True) → UPDATE active=False
-    - 이름 변경 (둘 다 O, name 다름) → UPDATE name
+    - 이름 변경 (둘 다 O, name 다름) → UPDATE name (pykrx 이름이 비어 있으면 기존 이름 유지)
     - 재상장 (둘 다 O, DB.active=False) → UPDATE active=True
 
     KIS `search_stock_info`에서 KSIC + 지수업종 3단(대/중/소) 8개 필드를 보강한다
@@ -77,6 +77,8 @@ class TickerSyncService:
         now = now or datetime.now(UTC)
         pykrx_map = {info.ticker: info for info in self._client.fetch_all()}
         db_map = {t.ticker: t for t in self._repo.find_by_data_source(DataSource.PYKRX)}
+        if nameless := sorted(code for code, info in pykrx_map.items() if not info.name):
+            logger.warning("종목명을 얻지 못함 %d건 (기존 이름 유지, 신규는 종목코드로 저장): %s", len(nameless), ", ".join(nameless))
 
         inserted = deactivated = renamed = reactivated = unchanged = 0
         new_entities: list[Ticker] = []
@@ -104,7 +106,7 @@ class TickerSyncService:
             # 둘 다 존재
             assert info is not None and existing is not None
             changed = False
-            if existing.name != info.name:
+            if info.name and existing.name != info.name:
                 existing.name = info.name
                 renamed += 1
                 changed = True

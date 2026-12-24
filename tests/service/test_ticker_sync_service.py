@@ -125,6 +125,28 @@ def test_sync_handles_all_four_branches(test_session: Session, noop_kis_client: 
     assert by_ticker["FFF"].active is False
 
 
+def test_sync_이름을_못_얻으면_기존_이름을_지키고_신규는_종목코드로_저장한다(
+    test_session: Session, noop_kis_client: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed_pykrx_ticker(test_session, "AAA", "에이", active=True)
+    _seed_pykrx_ticker(test_session, "BBB", "Empty DataFrame\nColumns: []\nIndex: []", active=True)
+    test_session.commit()
+    pykrx_results = [
+        PykrxTickerInfo(ticker="AAA", name="", asset_type=AssetType.KR_STOCK),
+        PykrxTickerInfo(ticker="BBB", name="비", asset_type=AssetType.KR_STOCK),  # 잘못 저장된 이름은 정상 이름으로 교정
+        PykrxTickerInfo(ticker="CCC", name="", asset_type=AssetType.KR_STOCK),
+    ]
+    service = TickerSyncService(PykrxTickerClient(), TickerRepository(test_session), noop_kis_client)
+
+    with patch.object(PykrxTickerClient, "fetch_all", return_value=pykrx_results):
+        result = service.sync_pykrx()
+
+    assert result == SyncResult(inserted=1, deactivated=0, renamed=1, reactivated=0, unchanged=1)
+    assert {t.ticker: t.name for t in test_session.query(Ticker).all()} == {"AAA": "에이", "BBB": "비", "CCC": "CCC"}
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warned) == 1 and "AAA, CCC" in warned[0]
+
+
 def test_sync_inserts_all_when_db_empty(test_session: Session, noop_kis_client: MagicMock) -> None:
     """DB가 비어 있으면 pykrx 결과를 모두 신규 INSERT한다."""
     pykrx_results = [
