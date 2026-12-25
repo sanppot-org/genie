@@ -18,6 +18,7 @@ from src.constants import KST, MIN_ALLOCATED_BALANCE, RESERVED_BALANCE, AssetTyp
 from src.container import ApplicationContainer
 from src.database.database import Database
 from src.database.ticker_repository import TickerRepository
+from src.providers.krx_calendar import KrxCalendar
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError
 from src.report.reporter import Reporter
@@ -52,6 +53,28 @@ def _alert_if_all_failed(slack_client: SlackClient, label: str, attempted: int, 
         slack_client.send_status(f"{label} 동기화: 연속 실패로 중단(호출 {attempted}건 중 {failed}건 실패) — 외부 API 장애 의심, 서버 로그 확인")
     elif attempted > 0 and failed == attempted:
         slack_client.send_status(f"{label} 동기화: 호출 {attempted}건 전부 실패 — 외부 API 장애 의심, 서버 로그 확인")
+
+
+def _handle_abnormal_krx_response(
+        slack_client: SlackClient, calendar: KrxCalendar, label: str, target_date: date, error: KrxClosedDayError | EmptyPykrxResponseError,
+) -> None:
+    """KRX의 빈 응답·전부 0 응답을 휴장일(info 로그)과 영업일 장애(알림)로 구분한다.
+
+    영업일 여부를 확인하지 못하면 휴장일에 오지 않는 것으로 알려진 빈 응답만 알린다(휴장일은 전부 0인 row가 온다).
+    """
+    is_open: bool | None
+    try:
+        is_open = calendar.is_open(target_date)
+    except Exception:
+        logger.exception("KRX 영업일 확인 실패 date=%s", target_date)
+        is_open = None
+
+    if is_open or (is_open is None and isinstance(error, EmptyPykrxResponseError)):
+        reason = "영업일인데 KRX 데이터 없음" if is_open else "KRX 데이터 없음, 영업일 여부 확인 불가"
+        logger.error("%s 동기화 실패 date=%s reason=%s error=%s", label, target_date, reason, error)
+        slack_client.send_status(f"{label} 동기화 실패 ({target_date}): {reason} — {error}")
+    else:
+        logger.info("%s 동기화 skip date=%s reason=%s", label, target_date, error)
 
 
 @db_scoped
@@ -187,11 +210,11 @@ def sync_kr_stock_tickers(
 def sync_kr_stock_fundamentals(
         service: FundamentalSyncService = Provide[ApplicationContainer.fundamental_sync_service],
         slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
+        calendar: KrxCalendar = Provide[ApplicationContainer.krx_calendar],
 ) -> None:
     """일자별 KR 주식 펀더멘털 동기화 (장 마감 후, 평일).
 
-    휴장일은 pykrx가 빈 응답 → `EmptyPykrxResponseError`로 도착 → info 로그만 남기고 종료.
-    그 외 예외만 Slack 알림.
+    KRX의 빈 응답·전부 0 응답은 휴장일이면 info 로그만, 영업일이면 Slack 알림. 그 외 예외도 Slack 알림.
     """
     target_date = datetime.now(KST).date()
     try:
@@ -201,7 +224,7 @@ def sync_kr_stock_fundamentals(
             target_date, result.received, result.upserted, result.skipped_unmapped,
         )
     except (KrxClosedDayError, EmptyPykrxResponseError) as e:
-        logger.info("펀더멘털 동기화 skip date=%s reason=%s", target_date, e)
+        _handle_abnormal_krx_response(slack_client, calendar, "펀더멘털", target_date, e)
     except Exception as e:
         mark_rollback_only()
         logger.exception("펀더멘털 동기화 실패")
@@ -374,11 +397,11 @@ def sync_kr_stock_treasury_stocks(
 def sync_kr_stock_daily_candles(
         service: DailyCandleSyncService = Provide[ApplicationContainer.daily_candle_sync_service],
         slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
+        calendar: KrxCalendar = Provide[ApplicationContainer.krx_calendar],
 ) -> None:
     """일자별 KR 주식 일봉 동기화 (장 마감 후, 평일).
 
-    휴장일은 pykrx 빈 응답/거래량 0 → `KrxClosedDayError`/`EmptyPykrxResponseError`로
-    도착 → info 로그만 남기고 종료. 그 외 예외만 Slack 알림.
+    KRX의 빈 응답·전부 0 응답은 휴장일이면 info 로그만, 영업일이면 Slack 알림. 그 외 예외도 Slack 알림.
     """
     target_date = datetime.now(KST).date()
     try:
@@ -389,7 +412,7 @@ def sync_kr_stock_daily_candles(
             result.skipped_unmapped, result.skipped_no_trade,
         )
     except (KrxClosedDayError, EmptyPykrxResponseError) as e:
-        logger.info("일봉 동기화 skip date=%s reason=%s", target_date, e)
+        _handle_abnormal_krx_response(slack_client, calendar, "일봉", target_date, e)
     except Exception as e:
         mark_rollback_only()
         logger.exception("일봉 동기화 실패")
