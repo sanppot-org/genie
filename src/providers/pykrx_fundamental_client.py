@@ -24,7 +24,7 @@ class KrxClosedDayError(RuntimeError):
     """휴장일 패턴 감지 — pykrx가 row를 내려주지만 모든 BPS가 0/NaN.
 
     재시도해도 동일 응답이므로 retry 대상에서 제외하고 즉시 raise.
-    호출자는 silent skip 처리 (Slack 알림 X).
+    호출자는 실제 휴장일인지 확인해 영업일이면 알린다 (`tasks._handle_abnormal_krx_response`).
     """
 
 

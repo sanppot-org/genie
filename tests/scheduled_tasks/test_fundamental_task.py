@@ -2,8 +2,6 @@
 
 from unittest.mock import MagicMock
 
-from src.providers.pykrx_fundamental_client import KrxClosedDayError
-from src.providers.pykrx_ticker_client import EmptyPykrxResponseError
 from src.scheduled_tasks.tasks import sync_kr_stock_fundamentals
 from src.service.fundamental_sync_service import FundamentalSyncResult
 
@@ -19,24 +17,6 @@ class TestSyncKrStockFundamentalsTask:
         sync_kr_stock_fundamentals.__wrapped__(service=service, slack_client=slack)  # type: ignore[attr-defined]
 
         service.sync.assert_called_once()
-        slack.send_status.assert_not_called()
-
-    def test_휴장일_빈응답은_slack_없이_silent_skip(self) -> None:
-        service = MagicMock()
-        service.sync.side_effect = EmptyPykrxResponseError("empty")
-        slack = MagicMock()
-
-        sync_kr_stock_fundamentals.__wrapped__(service=service, slack_client=slack)  # type: ignore[attr-defined]
-
-        slack.send_status.assert_not_called()
-
-    def test_휴장일_BPS_전부_0_패턴도_slack_없이_silent_skip(self) -> None:
-        service = MagicMock()
-        service.sync.side_effect = KrxClosedDayError("휴장일")
-        slack = MagicMock()
-
-        sync_kr_stock_fundamentals.__wrapped__(service=service, slack_client=slack)  # type: ignore[attr-defined]
-
         slack.send_status.assert_not_called()
 
     def test_기타_예외는_slack_알림을_발송한다(self) -> None:

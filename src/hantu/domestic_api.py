@@ -7,6 +7,7 @@ from src.hantu.base_api import HantuBaseAPI
 from src.hantu.model.domestic import (
     balance,
     chart,
+    chk_holiday,
     dividend,
     estimate_perform,
     financial_ratio,
@@ -153,6 +154,26 @@ class HantuDomesticAPI(HantuBaseAPI):
         data = self._validate_response(res)
 
         return search_stock_info.ResponseBody.model_validate(data)
+
+    def is_market_open(self, target_date: date) -> bool:
+        """국내휴장일조회 — 해당일이 국내 증시 개장일(opnd_yn)인지 여부. KIS 권장 호출 빈도는 1일 1회."""
+        url = f"{self.url_base}/uapi/domestic-stock/v1/quotations/chk-holiday"
+        yyyymmdd = target_date.strftime("%Y%m%d")
+
+        header = chk_holiday.RequestHeader(
+            authorization=f"Bearer {self._get_token()}",
+            appkey=self.app_key,
+            appsecret=self.app_secret,
+        )
+        param = chk_holiday.RequestQueryParam(BASS_DT=yyyymmdd)
+
+        res = self._request("get", url, headers=header.model_dump(by_alias=True), params=param.model_dump())
+        body = chk_holiday.ResponseBody.model_validate(self._validate_response(res))
+
+        for day in body.output:
+            if day.bass_dt == yyyymmdd:
+                return day.opnd_yn == "Y"
+        raise ValueError(f"국내휴장일조회 응답에 기준일자가 없음: {yyyymmdd}")
 
     def financial_ratio(self, ticker: str, div_cls_code: str = "0") -> financial_ratio.ResponseBody:
         """국내주식 재무비율 조회 — 결산기별 ROE/성장률/부채비율 등.

@@ -38,6 +38,7 @@ from src.providers.hantu_candle_client import HantuDomesticCandleClient
 from src.providers.kis_company_client import KisCompanyClient
 from src.providers.kis_estimate_client import KisEstimateClient
 from src.providers.kis_financial_ratio_client import KisFinancialRatioClient
+from src.providers.krx_calendar import KrxCalendar
 from src.providers.pykrx_daily_candle_client import PykrxDailyCandleClient
 from src.providers.pykrx_fundamental_client import PykrxFundamentalClient
 from src.providers.pykrx_ticker_client import PykrxTickerClient
@@ -250,6 +251,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         repository=ticker_repository,
         kis_client=kis_company_client,
     )
+    krx_calendar = providers.Singleton(KrxCalendar, hantu_domestic_api)
     pykrx_fundamental_client = providers.Singleton(PykrxFundamentalClient)
     fundamental_sync_service = providers.Factory(
         FundamentalSyncService,
