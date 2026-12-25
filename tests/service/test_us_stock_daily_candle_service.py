@@ -140,3 +140,23 @@ def test_backfill_targets_both_us_stock_and_us_etf(db: Database, us_ticker: int)
 
     assert result.ticker_count == 2  # AAPL(US_STOCK) + TQQQ(US_ETF)
     assert result.tickers_upserted == 2
+
+
+def test_sync_recent_reports_empty_tickers_whose_last_candle_is_7_days_old(db: Database, us_ticker: int) -> None:
+    """조회가 빈 종목 중 DB 마지막 일봉이 7일 이상 지난(또는 아예 없는) 종목만 stale로 보고한다."""
+    session = db.get_session()
+    try:
+        TickerRepository(session).save(Ticker(
+            ticker="NEVER", name="Never", asset_type=AssetType.US_STOCK, data_source=DataSource.FDR.value, exchange="NAS",
+        ))
+        session.commit()
+    finally:
+        session.close()
+    bar = UsDailyBar(date=date(2026, 12, 9), open=10, high=11, low=9, close=10, volume=100, adj_close=10)
+    UsStockDailyCandleService(database=db, client=_client([bar]), throttle_sec=0).backfill(["AAPL"], now=date(2026, 12, 9))
+    service = UsStockDailyCandleService(database=db, client=_client([]), throttle_sec=0)
+
+    day6 = service.sync_recent(now=date(2026, 12, 15))
+    assert sorted(day6.empty_tickers) == ["AAPL", "NEVER"] and day6.failed == 0
+    assert day6.stale_tickers == {"NEVER": None}
+    assert service.sync_recent(now=date(2026, 12, 16)).stale_tickers == {"NEVER": None, "AAPL": date(2026, 12, 9)}

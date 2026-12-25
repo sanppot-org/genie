@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 # FDR/Stooq가 주는 가장 과거부터 요청 (실제 시작은 소스가 가진 데이터에 종속).
 _BACKFILL_START = date(1990, 1, 1)
 
+# 조회가 빈 종목의 마지막 일봉이 이만큼 지났으면 상장폐지·심볼 변경을 의심한다(연휴·일시 실패는 제외).
+_STALE_AFTER = timedelta(days=7)
+
 
 @dataclass
 class UsDailyCandleSyncResult:
@@ -41,6 +44,8 @@ class UsDailyCandleSyncResult:
     tickers_upserted: int = 0
     rows_upserted: int = 0
     failed_tickers: list[str] = field(default_factory=list)
+    empty_tickers: list[str] = field(default_factory=list)  # 예외 없이 데이터가 없던 종목 (client가 조회 오류를 삼킨 경우 포함)
+    stale_tickers: dict[str, date | None] = field(default_factory=dict)  # empty 중 오래 끊긴 종목 → 마지막 일봉 날짜 (sync_recent만)
 
 
 class UsStockDailyCandleService:
@@ -69,7 +74,19 @@ class UsStockDailyCandleService:
         """최근 lookback_days 구간만 증분 동기화 (EOD 스케줄용)."""
         today = now or datetime.now(KST).date()
         start = today - timedelta(days=lookback_days)
-        return self._run(None, start, today)
+        result = self._run(None, start, today)
+        result.stale_tickers = self._find_stale(result.empty_tickers, today)
+        return result
+
+    def _find_stale(self, symbols: list[str], today: date) -> dict[str, date | None]:
+        """마지막 일봉이 `_STALE_AFTER` 이상 지났거나 일봉이 없는 종목 → 마지막 일봉 날짜."""
+        if not symbols:
+            return {}
+        targets = self._load_targets(symbols)
+        with self._database.session_scope() as session:
+            summary = StockDailyCandleRepository(session).data_summary_all([ticker_id for ticker_id, _ in targets])
+        last_dates = {symbol: summary[ticker_id][2] if ticker_id in summary else None for ticker_id, symbol in targets}
+        return {symbol: last for symbol, last in last_dates.items() if last is None or today - last >= _STALE_AFTER}
 
     def _run(self, symbols: list[str] | None, start: date, now: date | None) -> UsDailyCandleSyncResult:
         to_date = now or datetime.now(KST).date()
@@ -87,11 +104,13 @@ class UsStockDailyCandleService:
             if upserted > 0:
                 result.tickers_upserted += 1
                 result.rows_upserted += upserted
+            else:
+                result.empty_tickers.append(symbol)
             if self._throttle_sec > 0:
                 time.sleep(self._throttle_sec)
         logger.info(
-            "미국 일봉 동기화 완료 targets=%d attempted=%d failed=%d tickers_upserted=%d rows_upserted=%d",
-            result.ticker_count, result.attempted, result.failed,
+            "미국 일봉 동기화 완료 targets=%d attempted=%d failed=%d empty=%d tickers_upserted=%d rows_upserted=%d",
+            result.ticker_count, result.attempted, result.failed, len(result.empty_tickers),
             result.tickers_upserted, result.rows_upserted,
         )
         return result
