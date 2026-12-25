@@ -178,6 +178,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         GoogleSheetDataCollector,
         hantu_api=hantu_domestic_api,
         google_sheet_client=data_google_sheet_client,
+        slack_client=slack_client,
     )
 
     # Strategy Context
