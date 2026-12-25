@@ -288,15 +288,12 @@ class TestSendStatusOrcaMirror:
             mock_logger.warning.assert_called_once()
 
     def test_orca_is_sent_even_when_slack_fails(self):
-        """Slack 전송이 재시도 끝에 실패해도 Orca 전송은 독립적으로 시도된다"""
-        from tenacity import RetryError
-
+        """Slack 전송이 재시도 끝에 실패해도 Orca 전송은 시도되고, 호출자(동기화·주문)로 예외가 새지 않는다"""
         client = self._client(self.ORCA_URL)
         with patch("src.common.slack.client.requests.post") as mock_post, patch("src.common.slack.client.SlackClient._send_message.retry.sleep"):
             mock_post.side_effect = _fail_only(self.STATUS_URL)
-            with pytest.raises(RetryError):
-                client.send_status("실패")
-            assert any(c.args[0] == self.ORCA_URL for c in mock_post.call_args_list)
+            client.send_status("실패")
+            assert [c.args[0] for c in mock_post.call_args_list] == [self.STATUS_URL] * 3 + [self.ORCA_URL]
 
     def test_no_orca_call_when_unset(self):
         """ORCA_ALERT_WEBHOOK_URL 미설정 시 Slack만 보낸다"""
@@ -305,3 +302,37 @@ class TestSendStatusOrcaMirror:
             client.send_status("실패")
             mock_post.assert_called_once()
             assert mock_post.call_args.args[0] == self.STATUS_URL
+
+
+class TestSlackHttpFailure:
+    """폐기된 웹훅(4xx)·무응답 처리"""
+
+    URL = "https://hooks.slack.com/services/T0/B0/secret"
+
+    def _revoked(self):
+        import requests
+
+        response = requests.Response()
+        response.status_code, response.url, response.reason = 404, self.URL, "Not Found"
+        return response
+
+    def test_error_status_is_a_failure_and_every_request_has_timeout(self):
+        from tenacity import RetryError
+
+        client = SlackClient(SlackConfig.model_construct(status_url=self.URL, orca_alert_url=None))
+        with patch("src.common.slack.client.requests.post", return_value=self._revoked()) as mock_post, \
+                patch("src.common.slack.client.SlackClient._send_message.retry.sleep"), pytest.raises(RetryError):
+            client._send_message(self.URL, "실패")
+        assert mock_post.call_count == 3
+        assert all(c.kwargs["timeout"] == 10 for c in mock_post.call_args_list)
+
+    @pytest.mark.parametrize("method", ["send_log", "send_debug", "send_report", "send_status"])
+    def test_failure_is_logged_without_webhook_secret_and_not_raised(self, method, caplog):
+        """주문 체결 직후의 send_log가 예외를 던지면 포지션 캐시가 저장되지 않는다 — 알림 실패는 로그로만 남긴다"""
+        client = SlackClient(SlackConfig.model_construct(
+            log_url=self.URL, debug_url=self.URL, report_url=self.URL, status_url=self.URL, orca_alert_url=None))
+        with patch("src.common.slack.client.requests.post", return_value=self._revoked()), \
+                patch("src.common.slack.client.SlackClient._send_message.retry.sleep"):
+            getattr(client, method)("본문")
+        assert "HTTPError" in caplog.text and "404" in caplog.text
+        assert "secret" not in caplog.text
