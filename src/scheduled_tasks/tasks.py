@@ -36,7 +36,7 @@ from src.service.income_statement_sync_service import IncomeStatementSyncService
 from src.service.shareholder_screener.cached import CachedShareholderScreener
 from src.service.ticker_sync_service import TickerSyncService
 from src.service.treasury_stock_sync_service import TreasuryStockSyncService
-from src.service.us_stock_daily_candle_service import UsStockDailyCandleService
+from src.service.us_stock_daily_candle_service import UsDailyCandleSyncResult, UsStockDailyCandleService
 from src.strategy.config import BaseStrategyConfig
 from src.upbit.upbit_api import UpbitAPI
 
@@ -454,6 +454,23 @@ def resync_all_adjusted_candles(
         slack_client.send_status(f"수정주가 안전망 실패: {e}")
 
 
+# 이미 알린 데이터 끊긴 미국 종목 — 매일 반복 알림 방지. 프로세스 메모리라 재시작하면 다시 알린다.
+_alerted_stale_us_tickers: set[str] = set()
+
+
+def _alert_missing_us_candles(slack_client: SlackClient, result: UsDailyCandleSyncResult) -> None:
+    """전 종목이 비면 외부 장애로, 일부 종목만 오래 끊겼으면 상장폐지 의심으로 알린다."""
+    if result.empty_tickers and result.tickers_upserted == 0:
+        slack_client.send_status(f"미국 일봉 동기화: {result.attempted}종목 전부 데이터 없음 — 외부 API 장애 의심, 서버 로그 확인")
+        return
+    new = {symbol: last for symbol, last in result.stale_tickers.items() if symbol not in _alerted_stale_us_tickers}
+    _alerted_stale_us_tickers.intersection_update(result.stale_tickers)  # 회복한 종목은 다시 끊기면 알린다
+    if new:
+        names = ", ".join(f"{symbol}({f'마지막 {last}' if last else '일봉 없음'})" for symbol, last in list(new.items())[:20])
+        slack_client.send_status(f"미국 일봉 7일 이상 데이터 없음({len(new)}종목): {names} — 상장폐지 여부를 확인하고 비활성화하세요")
+        _alerted_stale_us_tickers.update(new)
+
+
 @db_scoped
 @inject
 def sync_us_stock_daily_candles(
@@ -464,6 +481,7 @@ def sync_us_stock_daily_candles(
 
     최근 5거래일을 멱등 UPSERT(휴장·실행 누락 방어). 종목별 독립 커밋이라
     일부 종목 실패는 배치를 막지 않고 failed로 집계 → Slack 알림.
+    예외 없이 데이터가 없는 경우는 `_alert_missing_us_candles`가 알린다.
     """
     try:
         result = service.sync_recent()
@@ -476,6 +494,7 @@ def sync_us_stock_daily_candles(
             slack_client.send_status(
                 f"미국 일봉 동기화 일부 실패({result.failed}종목): {','.join(result.failed_tickers[:20])}"
             )
+        _alert_missing_us_candles(slack_client, result)
     except Exception as e:
         mark_rollback_only()
         logger.exception("미국 일봉 동기화 실패")
