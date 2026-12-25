@@ -1,5 +1,7 @@
 """pykrx 종목 동기화 서비스."""
 
+from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
@@ -13,7 +15,15 @@ from src.providers.pykrx_ticker_client import PykrxTickerClient
 
 logger = logging.getLogger(__name__)
 
+# 자산 유형별로 한 번에 비활성화할 수 있는 한도: max(20건, 활성 종목의 10%). 평소 상폐는 하루 몇 건이다.
+_MAX_DEACTIVATE_COUNT = 20
+_MAX_DEACTIVATE_RATIO = 0.1
+
 _NEVER_CHECKED = datetime.min.replace(tzinfo=UTC)  # 미조회 row를 백필 우선순위 맨 앞으로
+
+
+class MassDeactivationError(RuntimeError):
+    """사라진 종목이 한도를 넘을 때 발생. 실제 상폐가 아니라 잘린 목록 응답으로 보고 동기화 전체를 중단한다."""
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,8 @@ class TickerSyncService:
         """pykrx 종목 정보로 DB를 동기화. 모든 변경을 한 트랜잭션에서 commit.
 
         pykrx 응답이 비어있으면 client가 재시도 후 `EmptyPykrxResponseError`를 raise하므로
-        여기서는 별도 가드를 두지 않는다 (호출자가 예외를 처리).
+        여기서는 별도 가드를 두지 않는다 (호출자가 예외를 처리). 비어 있지 않지만 비정상적으로 짧은 목록은
+        DB를 바꾸기 전에 `MassDeactivationError`로 중단한다.
 
         Args:
             now: KIS 재확인 주기 기준 시각(테스트용). 미지정 시 호출 시점(UTC).
@@ -77,6 +88,7 @@ class TickerSyncService:
         now = now or datetime.now(UTC)
         pykrx_map = {info.ticker: info for info in self._client.fetch_all()}
         db_map = {t.ticker: t for t in self._repo.find_by_data_source(DataSource.PYKRX)}
+        self._ensure_no_mass_deactivation(pykrx_map.keys(), db_map.values())
         if nameless := sorted(code for code, info in pykrx_map.items() if not info.name):
             logger.warning("종목명을 얻지 못함 %d건 (기존 이름 유지, 신규는 종목코드로 저장): %s", len(nameless), ", ".join(nameless))
 
@@ -128,6 +140,14 @@ class TickerSyncService:
             reactivated=reactivated,
             unchanged=unchanged,
         )
+
+    @staticmethod
+    def _ensure_no_mass_deactivation(listed: Collection[str], existing: Collection[Ticker]) -> None:
+        active = Counter(t.asset_type for t in existing if t.active)
+        missing = Counter(t.asset_type for t in existing if t.active and t.ticker not in listed)
+        for asset_type, count in missing.items():
+            if count > max(_MAX_DEACTIVATE_COUNT, active[asset_type] * _MAX_DEACTIVATE_RATIO):
+                raise MassDeactivationError(f"{asset_type} 활성 {active[asset_type]}건 중 {count}건이 pykrx 목록에 없음 — 목록 응답이 잘린 것으로 보고 동기화 중단")
 
     def _needs_kis_backfill(self, ticker: Ticker, now: datetime) -> bool:
         """기존 row의 KIS 백필 대상 여부 — sector NULL(구 DART industry_code만 있는 row 포함)이고 미조회이거나 주기 경과."""

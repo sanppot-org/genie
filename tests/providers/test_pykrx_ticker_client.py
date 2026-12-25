@@ -13,6 +13,13 @@ from src.providers.pykrx_daily_candle_client import PykrxDailyCandleClient
 from src.providers.pykrx_fundamental_client import PykrxFundamentalClient
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, KrxAuthError, MarketCapRow, PykrxTickerClient, PykrxTickerInfo
 
+_ETF_FETCH = "src.providers.pykrx_ticker_client.ETF_전종목기본종목.fetch"
+
+
+def _etf_listing(*rows: tuple[str, object, str]) -> pd.DataFrame:
+    """KRX ETF 전종목 기본정보 응답 (단축코드, 종목명, 상장일)."""
+    return pd.DataFrame(rows, columns=["ISU_SRT_CD", "ISU_ABBRV", "LIST_DD"])
+
 
 class TestPykrxTickerClient:
     """pykrx 호출 래퍼 단위 테스트 (pykrx.stock 함수 mock)."""
@@ -37,21 +44,30 @@ class TestPykrxTickerClient:
             PykrxTickerInfo(ticker="035720", name="카카오", asset_type=AssetType.KR_STOCK),
         ]
 
-    def test_fetch_etf_tickers_returns_kr_etf(self) -> None:
-        """ETF 종목을 KR_ETF로 반환한다."""
-        with (
-            patch("src.providers.pykrx_ticker_client.stock.get_etf_ticker_list", return_value=["069500", "232080"]),
-            patch(
-                "src.providers.pykrx_ticker_client.stock.get_etf_ticker_name",
-                side_effect=lambda code: {"069500": "KODEX 200", "232080": "TIGER 코스닥150"}[code],
-            ),
-        ):
-            result = PykrxTickerClient().fetch_etf_tickers(base_date=date(2026, 5, 15))
+    def test_ETF_상장과_상폐가_재시작_없이_다음_조회에_반영된다(self) -> None:
+        """pykrx `EtxTicker`는 프로세스 수명 동안 캐시된다 — KRX 응답만 가짜로 두고 실제 pykrx 경로로 확인한다."""
+        def row(code: str, name: str, listed: str = "2020/01/02") -> dict[str, str]:
+            return {"ISU_CD": f"KR7{code}", "ISU_SRT_CD": code, "ISU_ABBRV": name, "LIST_DD": listed}
 
-        assert result == [
-            PykrxTickerInfo(ticker="069500", name="KODEX 200", asset_type=AssetType.KR_ETF),
-            PykrxTickerInfo(ticker="232080", name="TIGER 코스닥150", asset_type=AssetType.KR_ETF),
+        responses = [
+            {"output": [row("069500", "KODEX 200"), row("111111", "상폐예정")]},
+            {"output": [row("069500", "KODEX 200"), row("0193L0", "신규"), row("0200A0", "상장전", "2026/12/28")]},
         ]
+        with patch("pykrx.website.krx.krxio.KrxWebIo.read", side_effect=responses):
+            before = PykrxTickerClient().fetch_etf_tickers(base_date=date(2026, 12, 24))
+            after = PykrxTickerClient().fetch_etf_tickers(base_date=date(2026, 12, 24))
+
+        assert [i.ticker for i in before] == ["069500", "111111"]
+        assert after == [
+            PykrxTickerInfo(ticker="069500", name="KODEX 200", asset_type=AssetType.KR_ETF),
+            PykrxTickerInfo(ticker="0193L0", name="신규", asset_type=AssetType.KR_ETF),
+        ]
+
+    @pytest.mark.parametrize("response", [{"output": []}, {}, ValueError("not JSON")], ids=["빈_목록", "output_없음", "JSON_아님"])
+    def test_ETF_목록_조회_실패는_빈_목록이_아니라_예외다(self, response: object) -> None:
+        """주식 목록은 정상인데 ETF만 빈 목록으로 넘어가면 기존 ETF가 전부 비활성화된다."""
+        with patch("pykrx.website.krx.krxio.KrxWebIo.read", side_effect=[response]), pytest.raises(EmptyPykrxResponseError):
+            PykrxTickerClient().fetch_etf_tickers(base_date=date(2026, 12, 24))
 
     def test_fetch_all_concatenates_stocks_and_etfs(self) -> None:
         """fetch_all은 주식 다음 ETF 순서로 합쳐서 반환한다."""
@@ -64,8 +80,7 @@ class TestPykrxTickerClient:
                 "src.providers.pykrx_ticker_client.stock.get_market_ticker_name",
                 side_effect=lambda code: {"005930": "삼성전자", "000660": "SK하이닉스"}[code],
             ),
-            patch("src.providers.pykrx_ticker_client.stock.get_etf_ticker_list", return_value=["069500"]),
-            patch("src.providers.pykrx_ticker_client.stock.get_etf_ticker_name", return_value="KODEX 200"),
+            patch(_ETF_FETCH, return_value=_etf_listing(("069500", "KODEX 200", "2002/10/14"))),
         ):
             result = PykrxTickerClient().fetch_all(base_date=date(2026, 5, 15))
 
@@ -74,24 +89,13 @@ class TestPykrxTickerClient:
         assert result[0].asset_type == AssetType.KR_STOCK
         assert result[-1] == PykrxTickerInfo(ticker="069500", name="KODEX 200", asset_type=AssetType.KR_ETF)
 
-    def test_fetch_etf_tickers_dedupes_and_coerces_series_name(self) -> None:
-        """KRX가 같은 단축코드 행을 중복 반환해 종목명이 Series로 와도,
-        ticker는 1번만 반환하고 종목명은 단일 문자열로 정규화한다.
-
-        프로덕션 버그(`can't adapt type 'Series'`) 회귀 방지 테스트.
-        """
-        import pandas as pd
-
-        dup_name = pd.Series(["PLUS 삼성전자선물단일종목인버스2X"] * 9)
-        with (
-            patch("src.providers.pykrx_ticker_client.stock.get_etf_ticker_list", return_value=["0193L0", "0193L0"]),
-            patch("src.providers.pykrx_ticker_client.stock.get_etf_ticker_name", return_value=dup_name),
-        ):
+    def test_fetch_etf_tickers_dedupes_and_normalizes_missing_name(self) -> None:
+        """KRX가 같은 단축코드 행을 중복 반환해도 ticker는 1번만 반환하고, 결측 종목명은 빈 문자열로 정규화한다."""
+        listing = _etf_listing(("0193L0", "PLUS 인버스2X", "2026/05/11"), ("0193L0", "PLUS 인버스2X", "2026/05/11"), ("069500", float("nan"), "2002/10/14"))
+        with patch(_ETF_FETCH, return_value=listing):
             result = PykrxTickerClient().fetch_etf_tickers(base_date=date(2026, 5, 15))
 
-        assert result == [
-            PykrxTickerInfo(ticker="0193L0", name="PLUS 삼성전자선물단일종목인버스2X", asset_type=AssetType.KR_ETF),
-        ]
+        assert [(i.ticker, i.name) for i in result] == [("0193L0", "PLUS 인버스2X"), ("069500", "")]
 
     @pytest.mark.parametrize(
         ("listing", "expected"),
@@ -146,10 +150,7 @@ class TestPykrxTickerClient:
                     "src.providers.pykrx_ticker_client.stock.get_market_ticker_list",
                     return_value=[],
                 ) as mock_market,
-                patch(
-                    "src.providers.pykrx_ticker_client.stock.get_etf_ticker_list",
-                    return_value=[],
-                ) as mock_etf,
+                patch(_ETF_FETCH, return_value=pd.DataFrame()) as mock_etf,
             ):
                 with pytest.raises(EmptyPykrxResponseError):
                     PykrxTickerClient().fetch_all()

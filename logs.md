@@ -2,6 +2,12 @@
 
 최신순 상단. 원인·해결·주의사항 3줄 요약.
 
+## 2026-12-25: 신규 상장·상폐 ETF가 앱 재시작 전까지 종목 동기화에 반영되지 않음
+
+- **원인**: `stock.get_etf_ticker_list`가 읽는 pykrx `EtxTicker`가 싱글톤이라 첫 조회 결과를 프로세스 수명 동안 재사용. 첫 조회가 빈/비정상 응답이면 빈 DataFrame이 캐시돼 재시작 전까지 동기화 전체가 `KeyError: '시장'`으로 실패하는 문제도 있었다(둘 다 실제 pykrx 경로로 재현).
+- **해결**: 같은 KRX 목록(`ETF_전종목기본종목`)을 매번 직접 조회(불필요하던 ETN·ELW 조회 제거). 빈/비정상 응답은 `EmptyPykrxResponseError`로 재시도. 자산 유형별로 활성 종목의 max(20건, 10%)를 넘게 사라지면 `MassDeactivationError`로 DB 변경 없이 중단 + Slack 알림(KOSPI/KOSDAQ 한쪽만 빈 경우도 해당).
+- **주의**: ① 실제로 한도를 넘는 상폐가 쌓이면(예: 오래 방치한 로컬 DB) 동기화가 계속 중단된다 — `_MAX_DEACTIVATE_*`를 임시로 올려 1회 실행. ② 주식 종목명(`StockTicker`)도 싱글톤이라 **기존 주식의 사명 변경은 재시작 후 반영** — 미수정.
+
 ## 2026-12-24: 신규 상장 종목명이 "Empty DataFrame\nColumns: []\nIndex: []"로 저장
 
 - **원인**: pykrx `StockTicker`(종목명 조회)는 싱글톤이라 **앱 시작 후 상장된 종목을 모른다** → `get()`이 None → `s["종목"]` TypeError를 `dataframe_empty_handler`가 삼키고 빈 DataFrame 반환 → `_coerce_name`이 `str()`로 저장. 종목 목록은 매번 새로 조회해 티커만 정상 추가됐다(0159M0·0158J0). 로그의 "--- Logging error ---"는 같은 핸들러의 잘못된 `logging.info(args, kwargs)` 호출 탓.
