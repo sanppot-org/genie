@@ -712,3 +712,16 @@ class TestScoreKrStocksEmptyDb:
         assert result.total == 0
         assert result.rows == []
         assert result.target_date is None
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_blank_roe_is_not_treated_as_good(session: Session, screening_setup: ScreeningService, order: str) -> None:
+    """자본잠식 등으로 ROE가 빈 행: 오류 없이 None으로 나오고 어느 방향으로 정렬해도 값이 있는 종목 뒤."""
+    ticker = TickerRepository(session).find_by_ticker("C00003")
+    assert ticker is not None and ticker.id is not None
+    StockFinancialRatioRepository(session).bulk_upsert([
+        StockFinancialRatio(ticker_id=ticker.id, stac_yymm="202512", roe=None, debt_ratio=None),
+    ])
+    rows = screening_setup.score_kr_stocks(sort_by="roe", order=order, today=date(2026, 5, 18)).rows  # type: ignore[arg-type]
+    assert rows[0].ticker == "A00001"
+    assert next(r for r in rows if r.ticker == "C00003").roe is None

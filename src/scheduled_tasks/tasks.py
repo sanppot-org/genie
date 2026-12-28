@@ -345,21 +345,16 @@ def sync_kr_stock_financial_ratios(
         service: FinancialRatioSyncService = Provide[ApplicationContainer.financial_ratio_sync_service],
         slack_client: SlackClient = Provide[ApplicationContainer.slack_client],
 ) -> None:
-    """KR 주식 재무비율(ROE·성장률·부채비율 등) 동기화 (주 1회, 매주 월요일 19:45 KST).
+    """KR 주식 재무비율(ROE·성장률·부채비율 등) 동기화 — DART 사업보고서 캐시 (주 1회, 매주 월요일 19:45 KST).
 
-    재무는 분기/연간 갱신이라 주 1회로 충분. 증분 가드(skip_current)로 이미 최신 사업보고서를
-    커버한 종목은 호출 생략. 청크 커밋이라 부분 진행도 보존되며 멱등 재실행 안전.
-    초기 전종목 백필은 scripts/backfill_financial_ratios.py 사용.
+    DART를 호출하지 않는다. 캐시를 채우는 토 06:00 DART 재무 수집과 월 19:00 손익계산서 동기화 뒤에 돈다.
+    없는 행과 빈 칸만 채우고 기존 값은 바꾸지 않는다. 과거 이력은 scripts/backfill_financial_ratios.py.
+    Slack 알림: 예외, 캐시 없음·갱신 멈춤, 최근 사업연도 보유율 미달, 계산 실패 (우선주·스팩은 대상이 아니라 알림 없음).
     """
     try:
-        result = service.sync(skip_current=True)
-        logger.log(
-            logging.ERROR if result.broken else logging.INFO,
-            "재무비율 동기화 %s tickers=%d skipped_current=%d api_fail=%d rows_upserted=%d chunks_fail=%d",
-            "중단" if result.aborted else "완료", result.ticker_count, result.skipped_current, result.api_calls_failed,
-            result.rows_upserted, result.chunks_failed,
-        )
-        _alert_if_all_failed(slack_client, "재무비율", result.api_calls_attempted, result.api_calls_failed, result.aborted)
+        result = service.sync()
+        if result.broken:
+            slack_client.send_status(f"재무비율 동기화(DART 캐시) 경고: {' / '.join(result.problems)}")
     except Exception as e:
         mark_rollback_only()
         logger.exception("재무비율 동기화 실패")

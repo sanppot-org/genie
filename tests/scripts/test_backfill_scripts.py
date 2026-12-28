@@ -6,7 +6,7 @@
 """
 
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 import importlib.util
 import json
 from pathlib import Path
@@ -22,7 +22,7 @@ from app import container
 from src.common.data_adapter import DataSource
 from src.constants import AssetType
 from src.database.database import Database, make_request_session
-from src.database.models import Base, DartRawReport, StockAnnualFinancial, StockDailyCandle, StockFundamental, Ticker
+from src.database.models import Base, DartRawReport, StockAnnualFinancial, StockDailyCandle, StockFinancialRatio, StockFundamental, Ticker
 from src.providers.dart_financial_client import ENDPOINT_DIVIDENDS, ENDPOINT_FINANCIALS, ENDPOINT_SHARES, DartResponse
 from src.providers.pykrx_daily_candle_client import PykrxDailyCandleSnapshot
 from src.providers.pykrx_fundamental_client import PykrxFundamentalSnapshot
@@ -147,3 +147,34 @@ def test_시가총액_조회에서_예상치_못한_예외가_나도_종목코�
     ticker_client.fetch_market_cap.side_effect = KeyError("종가")
     assert module._order_by_market_cap(["005930", "000660"], ticker_client, date(2026, 12, 12)) == ["000660", "005930"]
     assert "KeyError" in caplog.text
+
+
+def test_재무비율_스크립트는_dry_run이면_쓰지_않고_적용하면_커밋한다(file_db: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    payload = json.loads((_DART_FIXTURES / "005930_2024_fnltt_cfs.json").read_text())
+    with file_db.SessionLocal() as s:
+        ticker_id = s.query(Ticker).one().id
+        for year in (2023, 2024):
+            s.add(DartRawReport(
+                corp_code="00126380", endpoint=ENDPOINT_FINANCIALS, bsns_year=year, reprt_code="11011", fs_div="CFS",
+                stock_code="005930", status="000", payload=payload, fetched_at=datetime.now(UTC),
+            ))
+        s.add(StockFinancialRatio(ticker_id=ticker_id, stac_yymm="202312", roe=0, debt_ratio=0, eps=0, bps=0))
+        s.commit()
+
+    def run(script: str, *argv: str) -> dict[str, float | None]:
+        module = _load_script(script)
+        monkeypatch.setattr(module, "ApplicationContainer", lambda: container)
+        monkeypatch.setattr(sys, "argv", [script, *argv])
+        try:
+            module.main()
+        except SystemExit as e:
+            assert e.code in (0, None)
+        with file_db.SessionLocal() as verify:
+            return {r.stac_yymm: r.roe for r in verify.query(StockFinancialRatio)}
+
+    backup = tmp_path / "zero.jsonl"
+    assert run("backfill_financial_ratios", "--tickers", "005930", "--dry-run") == {"202312": 0.0}
+    assert run("backfill_financial_ratios", "--tickers", "005930") == {"202312": 0.0, "202412": 9.03}  # KIS 공표값과 같음
+    assert run("replace_zero_financial_ratios")["202312"] == 0.0
+    assert run("replace_zero_financial_ratios", "--apply", "--backup", str(backup))["202312"] == 9.03
+    assert run("replace_zero_financial_ratios", "--restore", str(backup), "--apply")["202312"] == 0.0

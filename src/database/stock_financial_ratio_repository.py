@@ -2,7 +2,7 @@
 
 import logging
 
-from sqlalchemy import func
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database.base_repository import BaseRepository
@@ -15,6 +15,8 @@ _VALUE_COLUMNS = (
     "roe", "debt_ratio", "reserve_rate", "revenue_growth",
     "op_growth", "net_growth", "eps", "bps", "sps",
 )
+
+ZERO_KEY_COLUMNS = ("roe", "debt_ratio", "eps", "bps")
 
 
 class StockFinancialRatioRepository(BaseRepository[StockFinancialRatio, int]):
@@ -38,17 +40,20 @@ class StockFinancialRatioRepository(BaseRepository[StockFinancialRatio, int]):
             .all()
         )
 
-    def latest_stac_yymm_by_ticker(self) -> dict[int, str]:
-        """종목ID → 최신 stac_yymm 매핑 (증분 가드용)."""
-        rows = (
-            self.session.query(
-                StockFinancialRatio.ticker_id,
-                func.max(StockFinancialRatio.stac_yymm),
-            )
-            .group_by(StockFinancialRatio.ticker_id)
-            .all()
-        )
-        return {row[0]: row[1] for row in rows}
+    def find_blank_columns(self) -> dict[tuple[int, str], frozenset[str]]:
+        """저장된 모든 행의 (ticker_id, stac_yymm) → 값이 NULL인 컬럼."""
+        rows = self.session.execute(
+            select(StockFinancialRatio.ticker_id, StockFinancialRatio.stac_yymm, *(getattr(StockFinancialRatio, c) for c in _VALUE_COLUMNS))
+        ).all()
+        return {(r[0], r[1]): frozenset(c for c, v in zip(_VALUE_COLUMNS, r[2:], strict=True) if v is None) for r in rows}
+
+    def find_all_zero(self) -> list[StockFinancialRatio]:
+        """ROE·부채비율·EPS·BPS가 모두 0인 행 — KIS가 자료 없음을 0으로 준 행으로 본다."""
+        return list(self.session.scalars(
+            select(StockFinancialRatio)
+            .where(*(getattr(StockFinancialRatio, c) == 0 for c in ZERO_KEY_COLUMNS))
+            .order_by(StockFinancialRatio.ticker_id, StockFinancialRatio.stac_yymm)
+        ))
 
     def find_latest_roe_by_tickers(self, ticker_ids: list[int]) -> dict[int, float | None]:
         """다건 ticker의 최신 **결산연도(12월)** ROE. 쿼리 1회.
@@ -98,10 +103,22 @@ class StockFinancialRatioRepository(BaseRepository[StockFinancialRatio, int]):
         return result
 
     def bulk_upsert(self, entities: list[StockFinancialRatio]) -> None:
-        """Postgres ON CONFLICT로 (ticker_id, stac_yymm) 키 일괄 UPSERT.
+        """(ticker_id, stac_yymm) 키 일괄 UPSERT. 충돌 시 수치 컬럼을 새 값으로 덮어쓴다."""
+        self._upsert(entities, keep_existing=False)
 
-        동일 키 중복 entity는 마지막 값으로 dedup된 뒤 적용된다. 충돌 시 수치 컬럼 갱신(실적 정정).
-        """
+    def fill_missing(self, entities: list[StockFinancialRatio]) -> None:
+        """없는 행은 넣고, 있는 행은 NULL인 칸만 채운다 — 이미 있는 값(KIS 값 포함)은 절대 바꾸지 않는다."""
+        self._upsert(entities, keep_existing=True)
+
+    def overwrite(self, ticker_id: int, stac_yymm: str, values: dict[str, float | None]) -> None:
+        """한 행의 수치 컬럼을 지정 값으로 바꾼다 (0행 교체·복원 스크립트 전용)."""
+        self.session.execute(
+            update(StockFinancialRatio)
+            .where(StockFinancialRatio.ticker_id == ticker_id, StockFinancialRatio.stac_yymm == stac_yymm)
+            .values(**values)
+        )
+
+    def _upsert(self, entities: list[StockFinancialRatio], keep_existing: bool) -> None:
         if not entities:
             return
 
@@ -116,7 +133,10 @@ class StockFinancialRatioRepository(BaseRepository[StockFinancialRatio, int]):
         stmt = insert(StockFinancialRatio).values(list(unique_map.values()))
         stmt = stmt.on_conflict_do_update(
             index_elements=["ticker_id", "stac_yymm"],
-            set_={col: getattr(stmt.excluded, col) for col in _VALUE_COLUMNS},
+            set_={
+                col: func.coalesce(getattr(StockFinancialRatio, col), getattr(stmt.excluded, col)) if keep_existing else getattr(stmt.excluded, col)
+                for col in _VALUE_COLUMNS
+            },
         )
 
         self.session.execute(stmt)

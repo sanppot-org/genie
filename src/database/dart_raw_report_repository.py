@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from src.database.models import DartRawReport
-from src.providers.dart_financial_client import ENDPOINT_FINANCIALS
+from src.providers.dart_financial_client import ENDPOINT_FINANCIALS, REPRT_ANNUAL
 
 _PK_COLUMNS = ["corp_code", "endpoint", "bsns_year", "reprt_code", "fs_div"]
 _UPDATE_COLUMNS = ("stock_code", "status", "payload", "fetched_at")
@@ -52,6 +52,29 @@ class DartRawReportRepository:
             select(DartRawReport.corp_code, DartRawReport.stock_code).distinct().order_by(DartRawReport.corp_code, DartRawReport.stock_code)
         ).all()
         return [(r.corp_code, r.stock_code) for r in rows]
+
+    def find_annual_statement_keys(self, years: list[int]) -> dict[tuple[str, int], tuple[str, str]]:
+        """정상(000) 사업보고서 재무제표의 (stock_code, bsns_year) → (corp_code, fs_div). 연결(CFS) 우선. payload는 읽지 않는다."""
+        rows = self.session.execute(
+            select(DartRawReport.stock_code, DartRawReport.bsns_year, DartRawReport.corp_code, DartRawReport.fs_div)
+            .where(
+                DartRawReport.endpoint == ENDPOINT_FINANCIALS, DartRawReport.reprt_code == REPRT_ANNUAL,
+                DartRawReport.status == "000", DartRawReport.bsns_year.in_(years),
+            )
+            .order_by(DartRawReport.fs_div.desc())  # OFS → CFS 순으로 덮어써 CFS가 남는다
+        ).all()
+        return {(r.stock_code, r.bsns_year): (r.corp_code, r.fs_div) for r in rows}
+
+    def find_annual_statement(self, corp_code: str, bsns_year: int, fs_div: str) -> list[dict]:
+        """사업보고서 재무제표 원본 행. 없으면 빈 리스트."""
+        report = self.session.get(DartRawReport, (corp_code, ENDPOINT_FINANCIALS, bsns_year, REPRT_ANNUAL, fs_div))
+        return [] if report is None else report.payload
+
+    def last_annual_statement_fetch(self) -> datetime | None:
+        """사업보고서 재무제표를 마지막으로 조회한 시각(미제출 013 재확인 포함). 한 번도 없으면 None."""
+        return self.session.scalar(
+            select(func.max(DartRawReport.fetched_at)).where(DartRawReport.endpoint == ENDPOINT_FINANCIALS, DartRawReport.reprt_code == REPRT_ANNUAL)
+        )
 
     def upsert(self, report: DartRawReport) -> None:
         """5개 PK 기준 단건 UPSERT. status/payload/fetched_at/stock_code 갱신."""
