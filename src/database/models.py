@@ -368,11 +368,10 @@ class StockIncomeStatement(Base, TimestampMixin):
 
 
 class StockFinancialRatio(Base, TimestampMixin):
-    """KIS 국내주식 재무비율 — 결산기별 ROE/성장률/부채비율 등 시계열.
+    """국내주식 재무비율 — 결산기별 ROE/성장률/부채비율 등 시계열.
 
-    KR_STOCK 대상. stac_yymm(결산년월)별 1 row(연간만 수집).
-    값은 스케일 없는 % 또는 원 그대로(KIS 원본). 결측/파싱실패는 NULL.
-    동일 (ticker_id, stac_yymm) 재호출 시 UPSERT(실적 정정 반영).
+    KR_STOCK 보통주 대상. stac_yymm(결산년월)별 1 row. 값은 % 또는 원.
+    2026-11까지의 행은 KIS 원본(결측이 0인 행 있음), 이후 새 행은 DART 사업보고서 계산값(결측 NULL, `dart_financial_ratio`).
     """
 
     __tablename__ = "stock_financial_ratios"

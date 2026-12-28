@@ -169,4 +169,4 @@
 ## 추후 작업
 - 동기화 작업 결과를 DB에 기록 (성공/실패/skip + SyncResult 카운트). 운영 가시성 및 통계용. 스케줄러가 안정화된 후 진행.
 - 펀더멘털 데이터 활용: 섹터(industry_code) × PER/PBR 평균, 저평가 스크리닝 API
-- 분기/연간 재무제표 — 매출·영업이익·순이익은 KIS income-statement로 완료(위 참조). TTM PER 등 추가 항목은 DART OpenAPI `finstate` 또는 KIS 재무비율 보강 검토.
+- 분기/연간 재무제표 — 매출·영업이익·순이익과 재무비율은 DART 정기보고서로 완료(SOT/decisions.md 2026-12-21·12-28). TTM PER 등 추가 항목은 DART 캐시로 보강 검토.

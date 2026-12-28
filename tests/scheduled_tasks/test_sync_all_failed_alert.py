@@ -2,16 +2,9 @@
 
 from unittest.mock import MagicMock
 
-from src.scheduled_tasks.tasks import sync_kr_stock_financial_ratios, sync_kr_stock_income_statements
+from src.scheduled_tasks.tasks import _alert_if_all_failed, sync_kr_stock_financial_ratios, sync_kr_stock_income_statements
 from src.service.financial_ratio_sync_service import FinancialRatioSyncResult
 from src.service.income_statement_sync_service import IncomeStatementSyncResult
-
-
-def _result(attempted: int, failed: int, aborted: bool = False) -> FinancialRatioSyncResult:
-    return FinancialRatioSyncResult(
-        ticker_count=2771, skipped_current=0, api_calls_attempted=attempted, api_calls_failed=failed,
-        rows_received=0, rows_upserted=0, chunks_committed=0, chunks_failed=0, aborted=aborted,
-    )
 
 
 def _run(task, result) -> MagicMock:  # noqa: ANN001
@@ -22,23 +15,27 @@ def _run(task, result) -> MagicMock:  # noqa: ANN001
     return slack
 
 
-def test_all_calls_failed_sends_alert() -> None:
-    slack = _run(sync_kr_stock_financial_ratios, _result(attempted=639, failed=639))
+def _ratio_result(problems: tuple[str, ...] = ()) -> FinancialRatioSyncResult:
+    return FinancialRatioSyncResult(
+        targets=2600, excluded=175, already_filled=5000, inserted=0, filled=0, failed=0, covered=2550, coverage_year=2025, problems=problems,
+    )
 
+
+def test_financial_ratio_alerts_only_on_problems() -> None:
+    assert not _run(sync_kr_stock_financial_ratios, _ratio_result()).send_status.called  # 채울 것이 없어도 캐시가 정상이면 조용
+    slack = _run(sync_kr_stock_financial_ratios, _ratio_result(("DART 사업보고서 캐시가 비어 있음",)))
     slack.send_status.assert_called_once()
-    assert "재무비율" in slack.send_status.call_args[0][0]
+    assert "재무비율" in slack.send_status.call_args[0][0] and "캐시가 비어 있음" in slack.send_status.call_args[0][0]
+
+
+def test_all_failed_and_aborted_alert_helper() -> None:
+    slack = MagicMock()
+    _alert_if_all_failed(slack, "자사주", 639, 20)
+    _alert_if_all_failed(slack, "자사주", 0, 0)
+    slack.send_status.assert_not_called()
+    _alert_if_all_failed(slack, "자사주", 639, 639)
     assert "639건 전부 실패" in slack.send_status.call_args[0][0]
-
-
-def test_partial_failure_or_nothing_attempted_is_silent() -> None:
-    assert not _run(sync_kr_stock_financial_ratios, _result(attempted=639, failed=20)).send_status.called
-    assert not _run(sync_kr_stock_financial_ratios, _result(attempted=0, failed=0)).send_status.called
-
-
-def test_aborted_after_partial_success_sends_alert() -> None:
-    slack = _run(sync_kr_stock_financial_ratios, _result(attempted=120, failed=25, aborted=True))
-
-    slack.send_status.assert_called_once()
+    _alert_if_all_failed(slack, "자사주", 120, 25, aborted=True)
     assert "연속 실패로 중단" in slack.send_status.call_args[0][0]
 
 

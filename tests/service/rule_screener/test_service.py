@@ -139,3 +139,23 @@ def test_total_score_sort_populates_score(session: Session) -> None:
     assert all(r.total_score is not None for r in result.rows)  # SCORE 로드됨(None 아님)
     assert result.rows[0].ticker == "B00002"  # 최고점 → 코드별 매핑 정상
     assert result.rows[0].total_score >= result.rows[1].total_score  # DESC
+
+
+@pytest.mark.parametrize(("metric", "cmp"), [("debt_ratio", Comparator.LT), ("roe", Comparator.GT), ("roe", Comparator.LT)])
+def test_blank_ratio_never_passes(session: Session, metric: str, cmp: Comparator) -> None:
+    """자본잠식으로 비운 부채비율·ROE는 '부채비율 < 100' 같은 조건을 통과하지 못하고 데이터 부족으로 빠진다."""
+    service = _build_service(session)
+    ids = {t.ticker: t.id for t in TickerRepository(session).find_by_asset_type(AssetType.KR_STOCK)}
+    StockFinancialRatioRepository(session).bulk_upsert([
+        StockFinancialRatio(ticker_id=ids["A00001"], stac_yymm="202512", roe=50.0, debt_ratio=50.0),
+        StockFinancialRatio(ticker_id=ids["B00002"], stac_yymm="202512", roe=None, debt_ratio=None),
+        StockFinancialRatio(ticker_id=ids["B00002"], stac_yymm="202412", roe=50.0, debt_ratio=50.0),  # 과거 값으로 대신하지 않는다
+    ])
+    threshold = 100.0 if cmp is Comparator.LT else 0.0
+    conditions = [
+        [Condition(metric=metric, op="avg", window=1, cmp=cmp, value=threshold)],
+        [Condition(metric=metric, op="count", window=1, predicate=Predicate(cmp, threshold), min_count=1)],
+    ]
+    for condition in conditions:
+        result = service.screen(conditions=condition, sort_by="total_score", order="desc", limit=50, offset=0, today=date(2026, 5, 18))
+        assert [r.ticker for r in result.rows] == ["A00001"]

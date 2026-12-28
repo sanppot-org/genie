@@ -330,7 +330,7 @@ class ScreeningService:
         acq_ids = self._buybacks.acquisition_ticker_ids_since(ticker_ids, window_from)
         treasury_map = self._treasuries.latest_by_tickers(ticker_ids)
 
-        # ROE = KIS 공식 최신 연간 ROE(%). 재무비율 row 없으면 None.
+        # ROE = 최신 연간 ROE(%). 재무비율 row 없으면 None.
         roe_map = self._financial_ratios.find_latest_roe_by_tickers(ticker_ids)
 
         rows: list[ScreeningRow] = []
@@ -339,7 +339,7 @@ class ScreeningService:
             per = f.per if f is not None else None
             pbr = f.pbr if f is not None else None
             div = f.div if f is not None else None
-            # ROE = KIS 공식 최신 연간 ROE(%). 재무비율 row 없는 종목은 None.
+            # ROE = 최신 연간 ROE(%). 재무비율 row 없는 종목은 None.
             roe = roe_map.get(t.id)
             is_q = quarterly_map.get(t.id, False)
             streak = streak_map.get(t.id, 0)
