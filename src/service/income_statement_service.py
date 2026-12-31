@@ -280,7 +280,7 @@ def _adjust_per_share_for_split(
     배당성향(dps/eps)·유보(eps-dps)·PBR(price/bps) 비율은 보존된다.
 
     절대금액(매출·영업이익·순이익)·per(비율)·div(비율)는 보정하지 않는다.
-    adj_close 미백필(~2014 이전)·close≤0이면 factor=1(원값 유지). 추정행은 보정 안 함.
+    adj_close 미백필·close≤0이면 factor=1(원값 유지). 추정행은 보정 안 함.
     """
     if not points or not funds or not candles:
         return points
