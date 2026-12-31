@@ -1,7 +1,8 @@
-"""pykrx를 통한 일자별 KR 주식 OHLCV 조회 래퍼."""
+"""KR 주식 일봉 조회: 일자별 원주가(pykrx/KRX)와 종목별 수정주가(네이버)."""
 
+import ast
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 import logging
 
 import pandas as pd
@@ -10,14 +11,26 @@ from tenacity import (
     before_sleep_log,
     retry,
     retry_if_exception_type,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_exponential,
 )
 
+from src.common.http_client import make_api_request
 from src.providers.pykrx_fundamental_client import KrxClosedDayError
 from src.providers.pykrx_ticker_client import EmptyPykrxResponseError, _to_yyyymmdd, ensure_krx_login
 
 logger = logging.getLogger(__name__)
+
+_NAVER_CHART_URL = "https://api.finance.naver.com/siseJson.naver"
+
+
+class NaverChartError(Exception):
+    """네이버 차트 응답이 HTTP 오류이거나 해석할 수 없는 형식 (빈 응답과 구분)."""
+
+
+class NaverBlockedError(NaverChartError):
+    """네이버가 요청을 거부(4xx, 429 제외). 같은 요청을 다시 보내도 소용없어 재시도하지 않는다."""
 
 
 @dataclass(frozen=True)
@@ -35,7 +48,7 @@ class PykrxDailyCandleSnapshot:
 
 @dataclass(frozen=True)
 class PykrxAdjustedCandle:
-    """pykrx 종목별 수정주가 일봉 (네이버 소스, adjusted=True)."""
+    """종목별 수정주가 일봉 (네이버 소스)."""
 
     date: date
     open: float
@@ -104,42 +117,60 @@ class PykrxDailyCandleClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=10, min=10, max=60),
-        retry=retry_if_exception_type(EmptyPykrxResponseError),
+        retry=retry_if_exception_type((EmptyPykrxResponseError, NaverChartError))
+        & retry_if_not_exception_type(NaverBlockedError),
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
     def fetch_adjusted_by_ticker(
         self, ticker: str, from_date: date, to_date: date
     ) -> list[PykrxAdjustedCandle]:
-        """종목별 수정주가 일봉(네이버 소스). 거래정지(전 컬럼 0) row는 스킵.
+        """종목별 수정주가 일봉(네이버 소스). 거래정지(시가·거래량 0) row는 스킵.
 
-        - `get_market_ohlcv_by_date(adjusted=True)`는 네이버 소스 → KRX 인증 불필요.
+        - pykrx `get_market_ohlcv_by_date(adjusted=True)`는 쓰지 않는다. 행 수(count)로 요청하는
+          네이버 주소를 쓰는데 3,000행을 넘기면 403이고, pykrx는 이를 빈 DataFrame으로 숨긴다.
+          여기서는 시작·종료일로 요청하는 주소라 전 기간을 한 번에 받는다.
         - 액면분할 준비 거래정지 기간에는 시/고/저/거래량=0, 종가만 carry-forward 되므로 스킵.
-        - 빈 응답은 외부 장애로 간주 → 재시도.
+        - 빈 응답·5xx·429·해석 불가는 재시도, 그 외 4xx(차단)는 즉시 `NaverBlockedError`.
         """
-        df = stock.get_market_ohlcv_by_date(
-            _to_yyyymmdd(from_date), _to_yyyymmdd(to_date), ticker, adjusted=True
+        response = make_api_request(
+            _NAVER_CHART_URL,
+            params={
+                "symbol": ticker,
+                "requestType": "1",
+                "startTime": _to_yyyymmdd(from_date),
+                "endTime": _to_yyyymmdd(to_date),
+                "timeframe": "day",
+            },
+            headers={"User-Agent": "Mozilla/5.0"},
         )
-        if df is None or df.empty:
-            raise EmptyPykrxResponseError(
-                f"pykrx get_market_ohlcv_by_date(adjusted) returned empty — ticker={ticker}"
-            )
+        status = response.status_code
+        if status != 200:
+            error = NaverBlockedError if 400 <= status < 500 and status != 429 else NaverChartError
+            raise error(f"네이버 수정주가 HTTP {status} (본문 {len(response.content)}바이트) — ticker={ticker}")
 
-        result: list[PykrxAdjustedCandle] = []
-        for idx, row in df.iterrows():
-            open_ = float(row["시가"])
-            volume = int(row["거래량"])
-            # 거래정지/액면분할 준비 기간: OHLV·거래량 0 → 의미 없는 row, 스킵
-            if open_ == 0 and volume == 0:
-                continue
-            result.append(
-                PykrxAdjustedCandle(
-                    date=pd.Timestamp(idx).date(),
-                    open=open_,
-                    high=float(row["고가"]),
-                    low=float(row["저가"]),
-                    close=float(row["종가"]),
-                    volume=volume,
-                )
+        try:
+            # 헤더가 작은따옴표이고 빈 칸 뒤에 쉼표가 남아 JSON이 아니라 파이썬 리터럴로 읽는다.
+            header, *rows = ast.literal_eval(response.text.strip())
+            date_i, open_i, high_i, low_i, close_i, volume_i = (
+                header.index(name) for name in ("날짜", "시가", "고가", "저가", "종가", "거래량")
             )
-        return result
+            candles = [
+                PykrxAdjustedCandle(
+                    date=datetime.strptime(row[date_i], "%Y%m%d").date(),
+                    open=float(row[open_i]),
+                    high=float(row[high_i]),
+                    low=float(row[low_i]),
+                    close=float(row[close_i]),
+                    volume=int(row[volume_i]),
+                )
+                for row in rows
+            ]
+        except (SyntaxError, ValueError, TypeError, IndexError, AttributeError) as e:
+            raise NaverChartError(
+                f"네이버 수정주가 응답 해석 실패 — ticker={ticker}, 본문={response.text.strip()[:100]!r}"
+            ) from e
+        if not candles:
+            raise EmptyPykrxResponseError(f"네이버 수정주가 빈 응답 — ticker={ticker}")
+        # 거래정지/액면분할 준비 기간: OHLV·거래량 0 → 의미 없는 row, 스킵
+        return [c for c in candles if c.open != 0 or c.volume != 0]

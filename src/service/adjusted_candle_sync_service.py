@@ -8,8 +8,8 @@
 - 청크 경계 = 1종목 (종목별 UPDATE 모델이라 여러 종목 묶음 청크는 무의미).
 - 멱등(같은 값 재적용) + 종목 단위라 중단 후 재개 안전.
 
-주의: 네이버 수정주가 일봉은 ~2014년부터 제공 → 그 이전 row는 adj NULL로 남고 조회 시
-원주가 폴백. 2014 이전 분할 종목은 부분 보정(`partial`)으로 로깅해 가시화한다.
+주의: 네이버가 주지 않는 날짜와 거래정지일 row는 adj NULL로 남고 조회 시 원주가 폴백.
+이런 종목은 부분 보정(`partial`)으로 로깅해 가시화한다.
 """
 
 from dataclasses import dataclass
@@ -27,8 +27,8 @@ from src.service.exceptions import ExceptionCode, GenieError
 
 logger = logging.getLogger(__name__)
 
-# 네이버 일봉이 ~2014부터라 넉넉히 과거부터 요청하고 기존 row만 매칭(미존재는 무시).
-_BACKFILL_START = date(1990, 1, 1)
+# 네이버 일봉은 1990-01-03부터 있지만 1990-02까지는 원주가 그대로다(005930·002410에서 확인).
+_BACKFILL_START = date(1990, 3, 2)
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class AdjustedBackfillResult:
 
     @property
     def partial(self) -> bool:
-        """기존 row 중 일부만 보정됨 → 네이버 미커버 구간 존재(예: 2014 이전)."""
+        """기존 row 중 일부만 보정됨 → 네이버 미커버 날짜·거래정지일 존재."""
         return self.existing > 0 and self.updated < self.existing
 
 
@@ -116,6 +116,8 @@ class AdjustedCandleSyncService:
             if ticker_id in skip_ids:
                 skipped += 1
                 continue
+            if api_attempted > 0 and self._throttle_sec > 0:
+                time.sleep(self._throttle_sec)  # 실패한 종목 뒤에도 쉰다(차단 중 연속 호출 방지)
             api_attempted += 1
             try:
                 fetched, updated, existing = self._process_ticker(ticker_id, code, to_date)
@@ -130,8 +132,6 @@ class AdjustedCandleSyncService:
             if existing > 0 and updated < existing:
                 partial_tickers += 1
                 logger.warning("수정주가 부분 보정 ticker=%s updated=%d/%d", code, updated, existing)
-            if self._throttle_sec > 0:
-                time.sleep(self._throttle_sec)
 
         result = AdjustedSyncResult(
             ticker_count=len(targets), skipped_already=skipped,
